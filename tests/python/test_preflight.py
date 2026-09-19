@@ -1,0 +1,273 @@
+"""Preflight tests.
+
+The profiles are taken from NIST's own shipped INI files so the Mode/Type
+signatures and the ini parser are asserted against real content, not invented
+values. Everything runs in a temporary directory: no test writes into the NIST
+installation.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "python"))
+
+from nist_reader import preflight  # noqa: E402
+
+#: NIST's shipped profiles; used as the ground truth for Mode/Type signatures.
+NIST_DIR = pathlib.Path(r"D:\NIST")
+MSMS_INI = NIST_DIR / "settings_MSMS.INI"
+EI_INI = NIST_DIR / "settings_EI.INI"
+
+
+class IniParserTests(unittest.TestCase):
+    def test_repeated_sections_and_duplicate_keys_keep_the_first_value(self):
+        text = (
+            "[Search Options]\n"
+            "Automatic=0\n"
+            "Hits to Print=2\n"
+            "\n"
+            "[Other]\n"
+            "X=1\n"
+            "\n"
+            "[Search Options]\n"
+            "Automatic=1\n"
+        )
+        sections = preflight.parse_ini_sections(text)
+        # The first [Search Options] wins, exactly as the program reads it.
+        self.assertEqual(sections["Search Options"]["Automatic"], "0")
+        self.assertEqual(sections["Search Options"]["Hits to Print"], "2")
+        self.assertEqual(sections["Other"]["X"], "1")
+
+    def test_comments_and_blank_lines_are_ignored(self):
+        sections = preflight.parse_ini_sections("; note\n\n[A]\n; inner\nk=v\n")
+        self.assertEqual(sections["A"], {"k": "v"})
+
+    def test_values_containing_equals_survive(self):
+        sections = preflight.parse_ini_sections("[A]\nPath=C:\\x=y\\z\n")
+        self.assertEqual(sections["A"]["Path"], "C:\\x=y\\z")
+
+    @unittest.skipUnless(MSMS_INI.exists(), "NIST profiles not installed")
+    def test_real_profiles_report_the_expected_mode_and_type(self):
+        msms = preflight.parse_ini_sections(MSMS_INI.read_text(encoding="latin-1"))
+        self.assertEqual(msms["MAIN"]["Mode"], "2")
+        self.assertEqual(msms["Search Options"]["Type"], "6")
+
+        ei = preflight.parse_ini_sections(EI_INI.read_text(encoding="latin-1"))
+        self.assertEqual(ei["MAIN"]["Mode"], "1")
+        self.assertEqual(ei["Search Options"]["Type"], "1")
+
+
+class Harness:
+    """A throwaway runtime copy: program files, an INI, and a library directory."""
+
+    def __init__(self) -> None:
+        self._dir = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self._dir.name)
+        self.program = self.root / "runtime"
+        self.program.mkdir()
+        for name in preflight.REQUIRED_FILES:
+            (self.program / name).write_text("", encoding="utf-8")
+        self.ini = self.program / "nistms.ini"
+        self.library = self.root / "lib"
+        self.library.mkdir()
+        (self.library / preflight.LIBRARY_MARKER).write_text("sig", encoding="ascii")
+        self.write_profile(ei=True, automatic=1, hits=10)
+
+    def write_profile(self, *, ei: bool, automatic: int, hits: int, mode: str | None = None,
+                      search_type: str | None = None) -> None:
+        default_mode = "1" if ei else "2"
+        default_type = "1" if ei else "6"
+        self.ini.write_text(
+            "[MAIN]\n"
+            f"Mode={mode if mode is not None else default_mode}\n"
+            "\n"
+            "[Search Options]\n"
+            f"Automatic={automatic}\n"
+            f"Hits to Print={hits}\n"
+            f"Type={search_type if search_type is not None else default_type}\n",
+            encoding="latin-1",
+        )
+
+    def run(self, **overrides: object) -> preflight.PreflightReport:
+        kwargs: dict[str, object] = {
+            "program_path": self.program / "nistms.exe",
+            "work_dir": self.program,
+            "ini_path": self.ini,
+            "library_dirs": [self.library],
+            "spectrum_type": "ei",
+            "requested_hits": 10,
+        }
+        kwargs.update(overrides)
+        return preflight.check_environment(**kwargs)  # type: ignore[arg-type]
+
+    def cleanup(self) -> None:
+        self._dir.cleanup()
+
+
+class CheckTests(unittest.TestCase):
+    def setUp(self):
+        self.h = Harness()
+
+    def tearDown(self):
+        self.h.cleanup()
+
+    def test_a_healthy_environment_passes_every_check(self):
+        # Guard against a stray NIST instance on a developer machine.
+        if preflight.running_nist_processes():
+            self.skipTest("a NIST instance is running on this machine")
+        report = self.h.run()
+        self.assertTrue(report.ok, report.summary())
+        self.assertEqual(report.warnings, [], report.summary())
+
+    def test_profile_mismatch_is_a_hard_failure_naming_both_sides(self):
+        self.h.write_profile(ei=False, automatic=1, hits=10)  # Tandem profile
+        report = self.h.run(spectrum_type="ei")
+        self.assertFalse(report.ok)
+        failed = {check.name for check in report.failures}
+        self.assertIn("profile", failed)
+        detail = next(c.detail for c in report.failures if c.name == "profile")
+        self.assertIn("Mode=2", detail)
+        self.assertIn("Mode=1", detail)
+        # The fix must mention the real-world symptom, because that is how the POC
+        # failure presented: no hits at all, no error.
+        fix = next(c.fix for c in report.failures if c.name == "profile")
+        self.assertIn("No Hits found", fix)
+
+    def test_msms_request_against_an_ei_profile_fails_the_same_way(self):
+        report = self.h.run(spectrum_type="msms")
+        self.assertFalse(report.ok)
+        self.assertIn("profile", {c.name for c in report.failures})
+
+    def test_automatic_search_off_is_a_failure_with_a_pointer_to_the_dialog(self):
+        self.h.write_profile(ei=True, automatic=0, hits=10)
+        report = self.h.run()
+        self.assertFalse(report.ok)
+        check = next(c for c in report.failures if c.name == "auto-search")
+        self.assertIn("Library Search Options", check.fix)
+        self.assertIn("never searched", check.fix)
+
+    def test_hit_ceiling_is_a_warning_not_a_failure(self):
+        self.h.write_profile(ei=True, automatic=1, hits=2)
+        report = self.h.run(requested_hits=10)
+        self.assertTrue(report.ok, report.summary())
+        ceiling = next(c for c in report.checks if c.name == "hit-ceiling")
+        self.assertEqual(ceiling.status, preflight.CheckStatus.WARN)
+        self.assertIn("at most 2", ceiling.detail)
+
+    def test_unreadable_hit_ceiling_warns_and_assumes_two(self):
+        self.h.ini.write_text("[MAIN]\nMode=1\n[Search Options]\nAutomatic=1\nType=1\n", encoding="latin-1")
+        report = self.h.run(requested_hits=5)
+        ceiling = next(c for c in report.checks if c.name == "hit-ceiling")
+        self.assertEqual(ceiling.status, preflight.CheckStatus.WARN)
+        self.assertIn("assuming the default of 2", ceiling.detail)
+        self.assertIn("Hits to Print", ceiling.fix)
+
+    def test_missing_program_is_reported_with_the_runtime_copy_hint(self):
+        report = self.h.run(program_path=self.h.root / "nope" / "nistms.exe")
+        self.assertFalse(report.ok)
+        check = next(c for c in report.failures if c.name == "program")
+        self.assertIn("runtime copy", check.fix)
+
+    def test_launcher_executable_is_rejected_by_name(self):
+        launcher = self.h.program / "nistms$.exe"
+        launcher.write_text("", encoding="utf-8")
+        report = self.h.run(program_path=launcher)
+        self.assertFalse(report.ok)
+        check = next(c for c in report.failures if c.name == "program")
+        self.assertIn("launcher", check.detail)
+
+    def test_incomplete_program_directory_lists_what_is_missing(self):
+        (self.h.program / "nistcmn.dll").unlink()
+        report = self.h.run()
+        self.assertFalse(report.ok)
+        check = next(c for c in report.failures if c.name == "program")
+        self.assertIn("nistcmn.dll", check.detail)
+
+    def test_unreadable_profile_is_reported_as_truncated(self):
+        self.h.ini.write_text("[MAIN]\nLibrary Directory=D:\\NIST\\\n", encoding="latin-1")
+        report = self.h.run()
+        self.assertFalse(report.ok)
+        self.assertIn("profile", {c.name for c in report.failures})
+
+    def test_missing_ini_names_the_profile_to_copy(self):
+        (self.h.program / "nistms.ini").unlink()
+        report = self.h.run()
+        self.assertFalse(report.ok)
+        check = next(c for c in report.failures if c.name == "profile")
+        self.assertIn("settings_EI.INI", check.fix)
+
+    def test_library_without_the_marker_is_rejected(self):
+        (self.h.library / preflight.LIBRARY_MARKER).unlink()
+        report = self.h.run()
+        self.assertFalse(report.ok)
+        self.assertIn("libraries", {c.name for c in report.failures})
+
+    def test_missing_library_directory_is_rejected(self):
+        report = self.h.run(library_dirs=[self.h.root / "absent"])
+        self.assertFalse(report.ok)
+        self.assertIn("libraries", {c.name for c in report.failures})
+
+    def test_unknown_spectrum_type_is_a_programming_error(self):
+        with self.assertRaises(ValueError):
+            self.h.run(spectrum_type="nmr")
+
+    def test_work_dir_must_exist(self):
+        report = self.h.run(work_dir=self.h.root / "absent")
+        self.assertFalse(report.ok)
+        self.assertIn("workdir", {c.name for c in report.failures})
+
+    def test_a_confined_interpreter_probe_warns_instead_of_failing(self):
+        """A Python child that cannot write is not evidence the plugin cannot write.
+
+        The Node layer owns this write (it is the process that can hold the wider
+        access), so the interpreter's own denial must not block the deployment.
+        """
+        from unittest import mock
+
+        with mock.patch.object(pathlib.Path, "write_text", side_effect=PermissionError(13, "denied")):
+            report = self.h.run()
+        check = next(c for c in report.checks if c.name == "workdir")
+        self.assertEqual(check.status, preflight.CheckStatus.WARN)
+        self.assertIn("Node layer", check.fix)
+
+    def test_the_callers_probe_result_is_authoritative_when_denied(self):
+        report = self.h.run(work_dir_writable=False, work_dir_probe_error="EACCES: permission denied")
+        self.assertFalse(report.ok)
+        check = next(c for c in report.failures if c.name == "workdir")
+        self.assertIn("EACCES", check.detail)
+
+    def test_the_callers_probe_result_is_authoritative_when_allowed(self):
+        report = self.h.run(work_dir_writable=True)
+        check = next(c for c in report.checks if c.name == "workdir")
+        self.assertEqual(check.status, preflight.CheckStatus.OK)
+        self.assertIn("verified by the caller", check.detail)
+
+    def test_workdir32_is_reported_as_context_only(self):
+        win_ini = self.h.root / "WIN.INI"
+        win_ini.write_text("[NISTMS]\nPath32=D:\\NIST\\\nWorkDir32=D:\\NIST-work\\\n", encoding="latin-1")
+        report = self.h.run(win_ini=win_ini)
+        context = next(c for c in report.checks if c.name == "workdir-context")
+        self.assertEqual(context.status, preflight.CheckStatus.OK)
+        self.assertEqual(report.profile["WorkDir32"], "D:\\NIST-work\\")
+        # A mismatch with workDir must not fail the run: the POC proved the
+        # automation does not use WorkDir32 for the locator or result files.
+        self.assertTrue(report.ok, report.summary())
+
+    def test_report_serializes_for_the_tool_layer(self):
+        payload = self.h.run().as_dict()
+        self.assertIn("ok", payload)
+        self.assertIn("checks", payload)
+        self.assertIsInstance(payload["checks"], list)
+        first = payload["checks"][0]  # type: ignore[index]
+        self.assertEqual(set(first), {"name", "status", "detail", "fix"})
+
+    def test_read_work_dir_handles_a_missing_file(self):
+        self.assertIsNone(preflight.read_work_dir(self.h.root / "absent.ini"))
+
+
+if __name__ == "__main__":
+    unittest.main()

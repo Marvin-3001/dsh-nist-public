@@ -1,0 +1,598 @@
+/**
+ * Registration, runner-contract, and tool tests for the dsh-nist plugin.
+ *
+ * These run without the harness and without NIST: `apply` is driven with a stub
+ * context, and the runner is driven against a temporary "runtime copy" with an
+ * injected spawn. That lets the expensive-to-learn contracts be asserted exactly —
+ * the two-level locator chain, the mandatory action word, and the rule that the
+ * process exit code is never a completion signal — instead of only in a live run
+ * against the real NIST installation.
+ *
+ * Run with: node tests/plugin.test.mjs
+ */
+
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+
+import { apply, name as pluginName, inject } from '../lib/index.js'
+import { NistBridge } from '../lib/bridge.js'
+import {
+  AUTOIMP_NAME, READY_NAME, RESULT_NAME, cleanTransient, probeWritable, readLocator,
+  runSearch, stageLocator,
+} from '../lib/runner.js'
+import { buildTools, CHECK_TOOL_NAME, PARSE_TOOL_NAME, SEARCH_TOOL_NAME } from '../lib/tools.js'
+
+/** The three tools this plugin must contribute, in registration order. */
+const EXPECTED_TOOLS = [CHECK_TOOL_NAME, SEARCH_TOOL_NAME, PARSE_TOOL_NAME]
+
+/**
+ * A throwaway runtime copy: a fake program plus the files the plugin expects.
+ * @returns {{root: string, programPath: string, library: string, cleanup: () => void}}
+ */
+function makeRuntime() {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-nist-test-'))
+  const programDir = join(root, 'runtime')
+  const library = join(root, 'lib')
+  mkdirSync(programDir)
+  mkdirSync(library)
+  for (const file of ['nistms.exe', 'nistms.ini', 'nistms32.dll', 'nistcmn.dll']) {
+    writeFileSync(join(programDir, file), '')
+  }
+  writeFileSync(join(library, 'LIBSIGN.MSD'), 'sig')
+  return {
+    root,
+    programPath: join(programDir, 'nistms.exe'),
+    programDir,
+    library,
+    cleanup: () => rmSync(root, { recursive: true, force: true }),
+  }
+}
+
+/**
+ * A minimal deployment configuration pointing at a throwaway runtime copy.
+ * @param {object} runtime - the result of makeRuntime.
+ * @returns {object} the plugin config.
+ */
+function makeConfig(runtime) {
+  return {
+    programPath: runtime.programPath,
+    workDir: runtime.programDir,
+    iniPath: join(runtime.programDir, 'nistms.ini'),
+    libraryDirs: [runtime.library],
+    spectrumType: 'ei',
+    topN: 10,
+    searchTimeoutS: 2,
+    graceMs: 100,
+  }
+}
+
+/**
+ * A stub context that records what the plugin registers.
+ * @param {object} [overrides] - context members to replace.
+ * @returns {object} the stub context.
+ */
+function makeContext(overrides = {}) {
+  const registered = []
+  const diagnostics = []
+  let disposed = false
+  const ctx = {
+    logger: () => ({ info: (message) => diagnostics.push(message) }),
+    tools: { register: (tool) => registered.push(tool) },
+    subprocess: {
+      spawn: () => ({ pid: 1, stdin: null, stdout: null, stderr: null, done: Promise.resolve({ exitCode: 0 }), terminate() {}, waitForExit: async () => {} }),
+    },
+    effect: (fn) => { fn()(() => { disposed = true }) },
+    ...overrides,
+  }
+  return { ctx, registered, diagnostics, isDisposed: () => disposed }
+}
+
+// --------------------------------------------------------------------------- //
+// Composition
+// --------------------------------------------------------------------------- //
+
+test('apply registers exactly the three NIST tools', () => {
+  const runtime = makeRuntime()
+  try {
+    const { ctx, registered } = makeContext()
+    apply(ctx, makeConfig(runtime))
+    assert.deepEqual(registered.map((tool) => tool.name), EXPECTED_TOOLS)
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('the plugin declares the seams it needs and exports its name', () => {
+  assert.equal(pluginName, 'dsh-nist')
+  assert.deepEqual(inject, ['tools', 'subprocess'])
+})
+
+test('composition fails when required configuration is missing', () => {
+  const runtime = makeRuntime()
+  try {
+    assert.throws(() => apply(makeContext().ctx, {}), /programPath is required/)
+    assert.throws(
+      () => apply(makeContext().ctx, { ...makeConfig(runtime), programPath: join(runtime.root, 'nope.exe') }),
+      /does not exist/,
+    )
+    assert.throws(
+      () => apply(makeContext().ctx, { ...makeConfig(runtime), libraryDirs: [] }),
+      /libraryDirs is required/,
+    )
+    assert.throws(
+      () => apply(makeContext().ctx, { ...makeConfig(runtime), spectrumType: 'nmr' }),
+      /spectrumType must be one of/,
+    )
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('composition rejects the launcher executable by name, with the reason', () => {
+  const runtime = makeRuntime()
+  try {
+    const launcher = join(runtime.programDir, 'nistms$.exe')
+    writeFileSync(launcher, '')
+    assert.throws(
+      () => apply(makeContext().ctx, { ...makeConfig(runtime), programPath: launcher }),
+      /launcher containing none of the automation code/,
+    )
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('composition fails fast on a missing interpreter path', () => {
+  const runtime = makeRuntime()
+  try {
+    assert.throws(
+      () => apply(makeContext().ctx, { ...makeConfig(runtime), pythonPath: join(runtime.root, 'no-python.exe') }),
+      /pythonPath .* does not exist/,
+    )
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('plugin disposal tears the bridge down', () => {
+  const runtime = makeRuntime()
+  try {
+    const disposers = []
+    const { ctx } = makeContext({
+      // `ctx.effect` registers a disposer; the harness calls it on teardown.
+      effect: (fn) => { disposers.push(fn()) },
+    })
+    apply(ctx, makeConfig(runtime))
+    assert.equal(disposers.length, 1, 'the plugin must register exactly one disposer')
+    assert.equal(typeof disposers[0], 'function')
+    assert.doesNotThrow(() => disposers[0]())
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+// --------------------------------------------------------------------------- //
+// The locator chain: the contract with NIST
+// --------------------------------------------------------------------------- //
+
+test('stageLocator writes a two-level chain with CRLF and the action word', () => {
+  const runtime = makeRuntime()
+  try {
+    const query = join(runtime.root, 'query.msp')
+    writeFileSync(query, 'Name: x\r\nNum Peaks: 1\r\n  50 100; \r\n')
+    const specPath = join(runtime.programDir, 'spec.fil')
+
+    const staged = stageLocator({ workDir: runtime.programDir, queryPath: query, specPath })
+
+    // Level 1 holds the path of level 2 — never the spectrum path directly.
+    const autoimpBytes = readFileSync(staged.autoimpPath)
+    assert.equal(autoimpBytes.toString('latin1'), `${specPath}\r\n`)
+    assert.ok(!autoimpBytes.toString('latin1').includes('query.msp'),
+      'AUTOIMP.MSD must point at the second-level file, not at the spectrum')
+
+    // Level 2 holds "<msp path> OVERWRITE"; the action word is mandatory.
+    const specBytes = readFileSync(specPath)
+    assert.equal(specBytes.toString('latin1'), `${query} OVERWRITE\r\n`)
+    assert.ok(specBytes.toString('latin1').trim().endsWith('OVERWRITE'))
+
+    // Every newline is CRLF, matching the format NIST's own writer emits.
+    const loneLf = [...specBytes].some((byte, index) => byte === 0x0a && specBytes[index - 1] !== 0x0d)
+    assert.equal(loneLf, false, 'the locator must not contain a bare LF')
+
+    assert.deepEqual(readLocator(runtime.programDir).spec.trim(), `${query} OVERWRITE`)
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('probeWritable reports the directory state instead of throwing', () => {
+  const runtime = makeRuntime()
+  try {
+    assert.deepEqual(probeWritable(runtime.programDir), { writable: true })
+    const missing = join(runtime.root, 'absent')
+    const result = probeWritable(missing)
+    assert.equal(result.writable, false)
+    assert.match(result.error, /ENOENT|not exist|no such file/i)
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+// --------------------------------------------------------------------------- //
+// runSearch: the completion contract
+// --------------------------------------------------------------------------- //
+
+test('a search completes on SRCREADY.TXT even though the process never exits', async () => {
+  const runtime = makeRuntime()
+  try {
+    const query = join(runtime.root, 'q.msp')
+    writeFileSync(query, 'Name: x\r\n')
+    let terminated = false
+
+    const outcome = await runSearch({
+      programPath: runtime.programPath,
+      workDir: runtime.programDir,
+      queryPath: query,
+      specPath: join(runtime.programDir, 'spec.fil'),
+      searchTimeoutS: 5,
+      graceMs: 50,
+      // The program "runs" and writes the completion files, then stays alive — which
+      // is what the real nistms.exe does. Completion must come from the file.
+      spawn: () => {
+        writeFileSync(join(runtime.programDir, READY_NAME), 'ok')
+        writeFileSync(join(runtime.programDir, RESULT_NAME), 'Unknown: x   *No Hits found*\n')
+        return { pid: 42, terminate: () => { terminated = true }, waitForExit: async () => {} }
+      },
+      wait: async () => {},
+      onDiagnostic: () => {},
+    })
+
+    assert.equal(outcome.resultPath, join(runtime.programDir, RESULT_NAME))
+    assert.match(readFileSync(outcome.resultPath, 'latin1'), /No Hits found/)
+    assert.ok(outcome.specLine.endsWith('OVERWRITE'))
+    assert.equal(terminated, true, 'the instance must be released after the search')
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('a running process that never signals is a timeout, and the scene is preserved', async () => {
+  const runtime = makeRuntime()
+  try {
+    const query = join(runtime.root, 'q.msp')
+    writeFileSync(query, 'Name: x\r\n')
+    let terminated = false
+
+    await assert.rejects(
+      () => runSearch({
+        programPath: runtime.programPath,
+        workDir: runtime.programDir,
+        queryPath: query,
+        specPath: join(runtime.programDir, 'spec.fil'),
+        searchTimeoutS: 0.01,
+        spawn: () => ({ pid: 7, terminate: () => { terminated = true }, waitForExit: async () => {} }),
+        wait: async () => {},
+      }),
+      (error) => {
+        assert.equal(error.code, 'SEARCH_TIMEOUT')
+        assert.match(error.message, /absorbs a new launch/)
+        // The locator is deliberately left behind: it is how a human tells a slow
+        // search from one stuck on a hidden dialog.
+        assert.ok(existsSync(join(runtime.programDir, AUTOIMP_NAME)))
+        assert.equal(error.extra.specLine.endsWith('OVERWRITE'), true)
+        return true
+      },
+    )
+    assert.equal(terminated, true)
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('a ready signal without a result file names the Automatic Search On cause', async () => {
+  const runtime = makeRuntime()
+  try {
+    const query = join(runtime.root, 'q.msp')
+    writeFileSync(query, 'Name: x\r\n')
+    await assert.rejects(
+      () => runSearch({
+        programPath: runtime.programPath,
+        workDir: runtime.programDir,
+        queryPath: query,
+        specPath: join(runtime.programDir, 'spec.fil'),
+        searchTimeoutS: 2,
+        spawn: () => {
+          writeFileSync(join(runtime.programDir, READY_NAME), 'ok')
+          return { pid: 8, terminate: () => {}, waitForExit: async () => {} }
+        },
+        wait: async () => {},
+      }),
+      (error) => {
+        assert.equal(error.code, 'NO_RESULT_FILE')
+        assert.match(error.message, /Automatic Search On/)
+        return true
+      },
+    )
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('a stale ready marker from a previous run cannot make a new run look complete', async () => {
+  const runtime = makeRuntime()
+  try {
+    const query = join(runtime.root, 'q.msp')
+    writeFileSync(query, 'Name: x\r\n')
+    // Left over from an earlier search.
+    writeFileSync(join(runtime.programDir, READY_NAME), 'stale')
+    writeFileSync(join(runtime.programDir, RESULT_NAME), 'Unknown: old *No Hits found*\n')
+
+    await assert.rejects(
+      () => runSearch({
+        programPath: runtime.programPath,
+        workDir: runtime.programDir,
+        queryPath: query,
+        specPath: join(runtime.programDir, 'spec.fil'),
+        searchTimeoutS: 0.01,
+        spawn: () => ({ pid: 9, terminate: () => {}, waitForExit: async () => {} }),
+        wait: async () => {},
+      }),
+      (error) => {
+        assert.equal(error.code, 'SEARCH_TIMEOUT', 'the stale marker must have been cleared first')
+        return true
+      },
+    )
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('missing inputs are rejected before anything is spawned', async () => {
+  const runtime = makeRuntime()
+  try {
+    let spawned = false
+    const spawn = () => { spawned = true; return { pid: 1, terminate: () => {}, waitForExit: async () => {} } }
+    await assert.rejects(
+      () => runSearch({
+        programPath: join(runtime.root, 'nope.exe'),
+        workDir: runtime.programDir,
+        queryPath: join(runtime.root, 'nope.msp'),
+        specPath: join(runtime.programDir, 'spec.fil'),
+        searchTimeoutS: 1,
+        spawn,
+        wait: async () => {},
+      }),
+      /does not exist/,
+    )
+    assert.equal(spawned, false)
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('cleanTransient removes only the plugin\'s own files', () => {
+  const runtime = makeRuntime()
+  try {
+    const specPath = join(runtime.programDir, 'spec.fil')
+    writeFileSync(specPath, 'x')
+    writeFileSync(join(runtime.programDir, AUTOIMP_NAME), 'x')
+    writeFileSync(join(runtime.programDir, READY_NAME), 'x')
+    // NIST's own state files must survive.
+    writeFileSync(join(runtime.programDir, 'NISTMS20.WRN'), 'x')
+    writeFileSync(join(runtime.programDir, '20272798.HLM'), 'x')
+
+    cleanTransient(runtime.programDir, specPath)
+
+    assert.equal(existsSync(join(runtime.programDir, AUTOIMP_NAME)), false)
+    assert.equal(existsSync(join(runtime.programDir, READY_NAME)), false)
+    assert.equal(existsSync(specPath), false)
+    assert.equal(existsSync(join(runtime.programDir, 'NISTMS20.WRN')), true)
+    assert.equal(existsSync(join(runtime.programDir, '20272798.HLM')), true)
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+// --------------------------------------------------------------------------- //
+// Tool schemas and rendering
+// --------------------------------------------------------------------------- //
+
+test('every tool has a description, parameters, and a render function', () => {
+  const runtime = makeRuntime()
+  try {
+    const { ctx, registered } = makeContext()
+    apply(ctx, makeConfig(runtime))
+    for (const tool of registered) {
+      assert.equal(typeof tool.name, 'string')
+      assert.ok(tool.description.length > 80, `${tool.name} needs a substantive description`)
+      assert.equal(typeof tool.parameters, 'object')
+      assert.equal(typeof tool.output.render, 'function')
+      assert.equal(typeof tool.execute, 'function')
+    }
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('the search tool lets the model express both spectrum types and a precursor', () => {
+  const runtime = makeRuntime()
+  try {
+    const tools = buildTools(new NistBridge({ pythonDir: '.', graceMs: 1, requestTimeoutMs: 1, spawn: () => ({}) }), makeConfig(runtime), undefined, { spawn: () => ({}) })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    // defineTool compiles the declared parameters into a JSON Schema.
+    assert.equal(search.parameters.type, 'object')
+    const props = search.parameters.properties
+    assert.deepEqual(props.spectrumType.enum, ['ei', 'msms'])
+    assert.deepEqual(props.mode.enum, ['nearest', 'apex', 'window'])
+    assert.ok(search.parameters.required.includes('source'))
+    assert.ok(props.precursorMz, 'MS/MS needs a precursor parameter')
+    assert.match(props.precursorMz.description, /never inferred|never guessed/)
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('render is bounded and names the artifacts rather than dumping them', () => {
+  const runtime = makeRuntime()
+  try {
+    const tools = buildTools(new NistBridge({ pythonDir: '.', graceMs: 1, requestTimeoutMs: 1, spawn: () => ({}) }), makeConfig(runtime), undefined, { spawn: () => ({}) })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+
+    const hits = search.output.render({}, {
+      summary: {
+        hitCount: 2,
+        noHits: false,
+        recognized: true,
+        topHits: [
+          { rank: 1, name: 'Example compound', match: 800, cas: '888-88-0' },
+          { rank: 2, name: 'other', match: 553 },
+        ],
+      },
+      query: { source: 'sample.csv' },
+      paths: { hits: 'C:/out/hits.csv', report: 'C:/out/report.md' },
+    })
+    const text = hits[0].text
+    assert.match(text, /Example compound/)
+    assert.match(text, /2 hit\(s\)/)
+    assert.match(text, /hits\.csv/)
+
+    const none = search.output.render({}, {
+      summary: { hitCount: 0, noHits: true, recognized: true, topHits: [] },
+      query: { source: 'sample.csv' },
+    })
+    assert.match(none[0].text, /no hits/)
+
+    // A huge payload must be truncated rather than rendered in full.
+    const big = search.output.render({}, {
+      summary: { hitCount: 1, noHits: false, recognized: true, topHits: [{ name: 'x' }] },
+      query: { source: 's' },
+      filler: 'y'.repeat(20000),
+    })
+    assert.match(big[0].text, /truncated/)
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('a failing preflight stops the search before NIST is launched', async () => {
+  const runtime = makeRuntime()
+  try {
+    // A stub bridge whose preflight reports a profile mismatch, which is the POC
+    // failure that returns "No Hits found" for everything with no error at all.
+    const calls = []
+    const bridge = {
+      withSearchSlot: (work) => work(bridge),
+      prepareQuery: async (args) => {
+        calls.push(['prepareQuery', args])
+        return {
+          runId: 'r1',
+          queryPath: join(runtime.root, 'q.msp'),
+          hitsPath: join(runtime.root, 'hits.csv'),
+          reportPath: join(runtime.root, 'report.md'),
+          snapshotPath: join(runtime.root, 'snap.json'),
+          snapshot: {},
+          query: { source: args.source },
+          topPeaks: [],
+          warnings: [],
+        }
+      },
+      preflight: async () => ({
+        ok: false,
+        checks: [{ name: 'profile', status: 'fail', detail: 'Mode mismatch', fix: 'copy the EI profile' }],
+        profile: {},
+      }),
+      finalize: async () => { calls.push(['finalize']); return { summary: {} } },
+    }
+    let spawned = false
+    const tools = buildTools(bridge, makeConfig(runtime), undefined, {
+      spawn: () => { spawned = true; return { pid: 1 } },
+    })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+
+    await assert.rejects(
+      () => search.execute({ source: 'x.csv' }, { signal: undefined }),
+      (error) => {
+        assert.match(error.message, /refusing to search/)
+        assert.match(error.message, /Mode mismatch/)
+        assert.match(error.message, /copy the EI profile/)
+        assert.equal(error.preflight.checks[0].status, 'fail')
+        return true
+      },
+    )
+    assert.equal(spawned, false, 'NIST must not be launched when preflight fails')
+    assert.deepEqual(calls.map((entry) => entry[0]), ['prepareQuery'], 'finalize must not run either')
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('a passing preflight with warnings carries them into the report snapshot', async () => {
+  const runtime = makeRuntime()
+  try {
+    // prepareQuery is stubbed, so the query file it claims to have written must
+    // exist for the runner's own precondition check to pass.
+    const queryPath = join(runtime.root, 'q.msp')
+    writeFileSync(queryPath, 'Name: x\r\nNum Peaks: 1\r\n  50 100; \r\n')
+
+    let finalized = null
+    const bridge = {
+      withSearchSlot: (work) => work(bridge),
+      prepareQuery: async () => ({
+        runId: 'r2',
+        queryPath,
+        hitsPath: join(runtime.root, 'hits.csv'),
+        reportPath: join(runtime.root, 'report.md'),
+        snapshotPath: join(runtime.root, 'snap.json'),
+        snapshot: { runId: 'r2' },
+        query: { source: 'x.csv' },
+        topPeaks: [],
+        warnings: ['query warning'],
+      }),
+      // The worker serializes the report: `checks` is all we get to read.
+      preflight: async () => ({
+        ok: true,
+        checks: [{ name: 'hit-ceiling', status: 'warn', detail: 'at most 2 hits', fix: 'raise it' }],
+        profile: { Mode: '1', Type: '1' },
+      }),
+      finalize: async (args) => {
+        finalized = args
+        return { summary: { hitCount: 1, recognized: true, topHits: [{ name: 'x', match: 1 }] } }
+      },
+    }
+    const tools = buildTools(bridge, makeConfig(runtime), undefined, {
+      spawn: () => {
+        writeFileSync(join(runtime.programDir, READY_NAME), 'ok')
+        writeFileSync(join(runtime.programDir, RESULT_NAME), 'Unknown: x *No Hits found*\n')
+        return { pid: 2, terminate() {}, waitForExit: async () => {} }
+      },
+    })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    const value = await search.execute({ source: 'x.csv' }, { signal: undefined })
+
+    assert.equal(value.summary.hitCount, 1)
+    assert.ok(finalized, 'finalize must run after a successful search')
+    assert.deepEqual(finalized.warnings, ['query warning', 'hit-ceiling: at most 2 hits'])
+    assert.equal(finalized.snapshot.profile.Mode, '1')
+    assert.equal(finalized.paths.result, join(runtime.programDir, RESULT_NAME))
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('the check tool and parse tool describe themselves without searching', () => {
+  const runtime = makeRuntime()
+  try {
+    const tools = buildTools(new NistBridge({ pythonDir: '.', graceMs: 1, requestTimeoutMs: 1, spawn: () => ({}) }), makeConfig(runtime), undefined, { spawn: () => ({}) })
+    const check = tools.find((tool) => tool.name === CHECK_TOOL_NAME)
+    const parse = tools.find((tool) => tool.name === PARSE_TOOL_NAME)
+    assert.match(check.description, /without searching/)
+    assert.deepEqual(check.parameters.properties.spectrumType.enum, ['ei', 'msms'])
+    assert.match(parse.description, /never starts NIST/)
+    assert.ok(parse.parameters.required.includes('resultPath'))
+  } finally {
+    runtime.cleanup()
+  }
+})

@@ -1,0 +1,22 @@
+# Virtual environment: the interpreter the worker runs under.
+.venv/
+
+# Plugin output. NIST query files, hit CSVs, reports, and logs all land here when
+# a call runs without a session workspace.
+output_nist/
+
+# Never commit anything derived from the NIST libraries. The libraries are
+# licensed content and this plugin only ever reads them in place.
+exports/
+*.msp.bak
+
+# Node
+node_modules/
+pnpm-lock.yaml
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Local scratch used while developing against a real NIST installation.
+scratch/

@@ -1,0 +1,3 @@
+Unknown: sample-02 RT1.0000 GC-EI              Compound in Library Factor = -100
+Hit 1  : <<Lambda-example>>;<<C6H6>>; MF: 882; RMF: 882; Prob: 75.25; CAS:200-00-1; Mw: 78; Lib: <<replib>>; Id: 14494; RI: 1409594.
+Hit 2  : <<Mu-example>>;<<C6H6>>; MF: 735; RMF: 735; Prob: 2.69; CAS:200-00-2; Mw: 78; Lib: <<mainlib>>; Id: 68123; RI: 1409645.

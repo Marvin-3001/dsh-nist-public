@@ -1,0 +1,335 @@
+"""Worker operations.
+
+The split between this module and the Node layer is deliberate and load-bearing:
+
+* **Python computes and writes inside the session workspace** — it selects the
+  spectrum, writes the MSP query, parses NIST's result file, and writes the hit
+  table and report.
+* **Node owns everything outside the workspace** — staging the two-level locator
+  in the NIST runtime directory, launching ``nistms.exe``, waiting for
+  ``SRCREADY.TXT``, and killing the tree on timeout.
+
+The reason is measured, not stylistic: a Python child process does not inherit an
+elevated token, so it can be denied a write that the plugin as a whole is allowed
+to make (see ``本地验证记录`` §8.5). Keeping the outside-the-
+workspace writes in Node means an operation never half-fails on permissions.
+
+Every operation takes and returns plain JSON-able data. Errors are raised as
+``OpError`` so the protocol layer can report a stable code.
+"""
+
+from __future__ import annotations
+
+import datetime as _datetime
+import json
+import pathlib
+from typing import Any
+
+from nist_reader import msp as msp_module
+from nist_reader import parse_result, preflight, spectrum as spectrum_module
+from nist_reader import report as report_module
+
+from . import __version__
+
+
+class OpError(Exception):
+    """A failure with a machine-readable code."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _require(args: dict[str, Any], key: str, kind: type | tuple[type, ...]) -> Any:
+    value = args.get(key)
+    if value is None:
+        raise OpError("MISSING_ARG", f"'{key}' is required")
+    if not isinstance(value, kind):
+        raise OpError("BAD_ARG", f"'{key}' must be {getattr(kind, '__name__', kind)}, got {type(value).__name__}")
+    return value
+
+
+def _optional(args: dict[str, Any], key: str, kind: type | tuple[type, ...]) -> Any:
+    value = args.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, kind):
+        raise OpError("BAD_ARG", f"'{key}' must be {getattr(kind, '__name__', kind)}, got {type(value).__name__}")
+    return value
+
+
+def _path(args: dict[str, Any], key: str) -> pathlib.Path:
+    return pathlib.Path(_require(args, key, str))
+
+
+def new_run_id(now: _datetime.datetime | None = None) -> str:
+    """A short, sortable identifier for one search run."""
+
+    stamp = (now or _datetime.datetime.now()).strftime("%Y%m%d-%H%M%S")
+    return f"r{stamp}"
+
+
+def _run_layout(scratch_dir: pathlib.Path, run_id: str) -> dict[str, pathlib.Path]:
+    return {
+        "root": scratch_dir / "nist",
+        "queries": scratch_dir / "nist" / "queries" / f"{run_id}.msp",
+        "hits": scratch_dir / "nist" / "hits" / f"{run_id}.hits.csv",
+        "reports": scratch_dir / "nist" / "reports" / f"{run_id}.report.md",
+        "snapshots": scratch_dir / "nist" / "logs" / f"{run_id}.snapshot.json",
+        "results": scratch_dir / "nist" / "logs" / f"{run_id}.SRCRESLT.txt",
+    }
+
+
+# --------------------------------------------------------------------------- #
+# ping
+# --------------------------------------------------------------------------- #
+
+
+def op_ping(args: dict[str, Any]) -> dict[str, Any]:
+    """Handshake: prove the worker is alive and report its abilities."""
+
+    abilities = {"pymzml": False, "version": __version__}
+    try:
+        import pymzml  # noqa: PLC0415
+
+        abilities["pymzml"] = True
+        abilities["pymzmlVersion"] = getattr(pymzml, "__version__", "unknown")
+    except ImportError:
+        abilities["pymzmlNote"] = "mzML input will fail; peak CSV input still works"
+    return abilities
+
+
+# --------------------------------------------------------------------------- #
+# preflight
+# --------------------------------------------------------------------------- #
+
+
+def op_preflight(args: dict[str, Any]) -> dict[str, Any]:
+    """Environment report. Never repairs anything."""
+
+    library_dirs = _require(args, "libraryDirs", list)
+    win_ini = args.get("winIni")
+    result = preflight.check_environment(
+        program_path=_path(args, "programPath"),
+        work_dir=_path(args, "workDir"),
+        ini_path=_path(args, "iniPath"),
+        library_dirs=[pathlib.Path(str(item)) for item in library_dirs],
+        spectrum_type=_require(args, "spectrumType", str),
+        requested_hits=int(_require(args, "topN", int)),
+        win_ini=pathlib.Path(str(win_ini)) if isinstance(win_ini, str) else None,
+        work_dir_writable=args.get("workDirWritable"),
+        work_dir_probe_error=args.get("workDirProbeError"),
+    )
+    return result.as_dict()
+
+
+# --------------------------------------------------------------------------- #
+# prepareQuery
+# --------------------------------------------------------------------------- #
+
+
+def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
+    """Select the spectrum, write the MSP query, and describe the run."""
+
+    source = _path(args, "source")
+    if not source.exists():
+        raise OpError("SOURCE_MISSING", f"'{source}' does not exist")
+
+    scratch_dir = _path(args, "scratchDir")
+    spectrum_type = _require(args, "spectrumType", str)
+    if spectrum_type not in {"ei", "msms"}:
+        raise OpError("BAD_SPECTRUM_TYPE", f"spectrumType must be 'ei' or 'msms', got {spectrum_type!r}")
+
+    precursor_from_args = _optional(args, "precursorMz", (int, float))
+    run_id = args.get("runId") or new_run_id()
+    layout = _run_layout(scratch_dir, run_id)
+
+    try:
+        selected = spectrum_module.select_spectrum(
+            source,
+            mode=args.get("mode", "nearest"),
+            retention_time_min=_optional(args, "retentionTimeMin", (int, float)),
+            window_min=float(args.get("windowMin", 0.05)),
+            ms_level=_optional(args, "msLevel", int),
+            mz_min=_optional(args, "mzMin", (int, float)),
+            mz_max=_optional(args, "mzMax", (int, float)),
+            min_intensity=_optional(args, "minIntensity", (int, float)),
+            min_relative_percent=_optional(args, "minRelativePercent", (int, float)),
+            merge=args.get("merge", "sum"),
+            merge_tolerance=float(args.get("mergeTolerance", 0.01)),
+        )
+    except spectrum_module.SpectrumError as error:
+        raise OpError(error.code, error.message) from error
+
+    warnings = list(selected.warnings)
+
+    # A Tandem search needs a precursor. Reading it from the file is preferred; an
+    # explicit argument overrides; a guess is never made.
+    precursor = float(precursor_from_args) if precursor_from_args is not None else selected.precursor_mz
+    if spectrum_type == "msms" and precursor is None:
+        raise OpError(
+            "NO_PRECURSOR",
+            "an MS/MS search needs the precursor m/z, and neither the input file nor the "
+            "call supplied one. Pass precursorMz, or use a peak CSV produced from an MS2 scan.",
+        )
+    if spectrum_type == "ei" and precursor is not None:
+        warnings.append(
+            f"the input records a precursor ({precursor}); it is omitted from the query because "
+            "an EI search must not carry one"
+        )
+        precursor = None
+
+    name = args.get("name") or _default_name(source, selected)
+    try:
+        record, facts = msp_module.build_record(
+            name=name,
+            peaks=list(zip(selected.mz, selected.intensity)),
+            precursor_mz=precursor,
+            comment=args.get("comment"),
+            formula=args.get("formula"),
+            mw=_optional(args, "mw", (int, float)),
+            cas=args.get("cas"),
+            peak_budget_bytes=int(args.get("peakBudgetBytes", msp_module.DEFAULT_PEAK_BUDGET_BYTES)),
+        )
+    except msp_module.MspError as error:
+        raise OpError(error.code, error.message) from error
+
+    if facts["peaksDroppedForBudget"]:
+        warnings.append(
+            f"{facts['peaksDroppedForBudget']} of the weakest peaks were dropped to fit NIST's "
+            f"{args.get('peakBudgetBytes', msp_module.DEFAULT_PEAK_BUDGET_BYTES)}-byte spectrum budget"
+        )
+
+    layout["queries"].parent.mkdir(parents=True, exist_ok=True)
+    layout["queries"].write_text(record, encoding="ascii", newline="")
+
+    snapshot = {
+        "runId": run_id,
+        "createdAt": _datetime.datetime.now().isoformat(timespec="seconds"),
+        "spectrumType": spectrum_type,
+        "source": str(source),
+        "sourceKind": spectrum_module.detect_kind(source),
+        "mode": args.get("mode", "nearest"),
+        "retentionTimeMin": selected.retention_time_min,
+        "msLevel": selected.ms_level,
+        "precursorMz": precursor,
+        "peakCount": facts["peakCount"],
+        "peaksDroppedForBudget": facts["peaksDroppedForBudget"],
+        "mzDecimals": facts["mzDecimals"],
+        "recordBytes": facts["recordBytes"],
+        "requestedTopN": args.get("topN"),
+        "profile": args.get("profileSnapshot") or {},
+    }
+
+    return {
+        "runId": run_id,
+        "queryPath": str(layout["queries"]),
+        "hitsPath": str(layout["hits"]),
+        "reportPath": str(layout["reports"]),
+        "snapshotPath": str(layout["snapshots"]),
+        "resultCopyPath": str(layout["results"]),
+        "snapshot": snapshot,
+        "query": {
+            "source": str(source),
+            "spectrumType": spectrum_type,
+            "retentionTimeMin": selected.retention_time_min,
+            "mode": args.get("mode", "nearest"),
+            "msLevel": selected.ms_level,
+            "precursorMz": precursor,
+            "peakCount": facts["peakCount"],
+            "basePeakMz": selected.base_peak_mz,
+            "basePeakIntensity": selected.base_peak_intensity,
+        },
+        "topPeaks": [[mz, intensity] for mz, intensity in selected.top_peaks(int(args.get("quotePeaks", 10)))],
+        "warnings": warnings,
+    }
+
+
+def _default_name(source: pathlib.Path, selected: spectrum_module.Spectrum) -> str:
+    """A traceable query name: file, retention time, scan-level."""
+
+    parts = [source.stem or source.name]
+    if selected.retention_time_min is not None and selected.retention_time_min == selected.retention_time_min:
+        parts.append(f"RT{selected.retention_time_min:.4f}")
+    parts.append(f"MS{selected.ms_level}")
+    return " ".join(parts)
+
+
+# --------------------------------------------------------------------------- #
+# finalize
+# --------------------------------------------------------------------------- #
+
+
+def op_finalize(args: dict[str, Any]) -> dict[str, Any]:
+    """Parse the result file, then write the hit table and the report."""
+
+    result_path = _path(args, "resultPath")
+    if not result_path.exists():
+        raise OpError("NO_RESULT_FILE", f"'{result_path}' does not exist")
+
+    try:
+        text = result_path.read_text(encoding="latin-1")
+    except OSError as error:
+        raise OpError("RESULT_UNREADABLE", f"cannot read '{result_path}': {error}") from error
+
+    parsed = parse_result.parse_result(text)
+    query = args.get("query") or {}
+    snapshot = args.get("snapshot") or {}
+    paths = args.get("paths") or {}
+    warnings = list(args.get("warnings") or [])
+    top_n = int(args.get("topN", 10))
+
+    if not parsed.recognized:
+        warnings.append(
+            "the result file did not look like a NIST hit table; the automation may have failed "
+            "before searching (check 'Automatic Search On' and the runtime profile)"
+        )
+    if parsed.unparsed:
+        warnings.append(f"{len(parsed.unparsed)} line(s) of the result file were not understood")
+
+    hits_path = pathlib.Path(paths["hits"]) if paths.get("hits") else None
+    report_path = pathlib.Path(paths["report"]) if paths.get("report") else None
+    raw_path = pathlib.Path(paths["resultCopy"]) if paths.get("resultCopy") else None
+
+    if hits_path is not None:
+        report_module.write_hits_csv(parsed, hits_path)
+
+    # Keep NIST's own output verbatim: it is the evidence behind the report, and it
+    # is archived here because the runtime directory copy is cleaned after each run.
+    if raw_path is not None:
+        report_module.write_text_file(text, raw_path)
+
+    rendered = report_module.render_report(
+        run_id=str(args.get("runId", "")),
+        result=parsed,
+        query=query,
+        snapshot=snapshot,
+        paths=paths,
+        top_n=top_n,
+        warnings=warnings,
+        peak_list=[tuple(pair) for pair in args.get("topPeaks") or []],
+    )
+    if report_path is not None:
+        report_module.write_report(rendered, report_path)
+
+    if snapshot and args.get("snapshotPath"):
+        snapshot_path = pathlib.Path(str(args["snapshotPath"]))
+        snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+        snapshot_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    return {
+        "runId": args.get("runId"),
+        "summary": report_module.summarize(parsed, top_n),
+        "paths": paths,
+        "warnings": warnings,
+        "reportMarkdown": rendered if report_path is None else None,
+    }
+
+
+OPERATIONS = {
+    "ping": op_ping,
+    "preflight": op_preflight,
+    "prepareQuery": op_prepare_query,
+    "finalize": op_finalize,
+}

@@ -1,0 +1,4 @@
+# Makes this directory its own pnpm workspace root, so an install here resolves
+# this package's dependencies instead of walking up into a parent workspace.
+packages: []
+

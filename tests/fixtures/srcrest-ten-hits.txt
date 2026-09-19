@@ -1,0 +1,11 @@
+Unknown: sample-01 RT12.3456 GC-EI            Compound in Library Factor = -714
+Hit 1  : <<Alpha-example>>;<<C5H2Cl3N>>; MF: 800; RMF: 850; Prob: 55.50; CAS:100-00-1; Mw: 181; Lib: <<mainlib>>; Id: 12345; RI: 123456.
+Hit 2  : <<Beta-example>>;<<C5H2Cl3N>>; MF: 853; RMF: 829; Prob: 14.70; CAS:100-00-2; Mw: 181; Lib: <<mainlib>>; Id: 235621; RI: 1410213.
+Hit 3  : <<Gamma-example, 3,4,5-trisubstituted->>;<<C6H2Cl3NO2>>; MF: 804; RMF: 809; Prob: 3.50; CAS:0; Mw: 225; Lib: <<mainlib>>; Id: 235626; RI: 1410715.
+Hit 4  : <<Delta-example>>;<<C4H2Cl2FN3>>; MF: 786; RMF: 791; Prob: 2.03; CAS:100-00-4; Mw: 181; Lib: <<mainlib>>; Id: 235150; RI: 1361176.
+Hit 5  : <<Epsilon-example>>;<<C4Cl3N3O2>>; MF: 761; RMF: 833; Prob: 0.94; CAS:0; Mw: 227; Lib: <<mainlib>>; Id: 1816; RI: 1410479.
+Hit 6  : <<Zeta-example dimer>>;<<C6H4Cl4>>; MF: 756; RMF: 772; Prob: 0.81; CAS:0; Mw: 216; Lib: <<mainlib>>; Id: 186681; RI: 1410399.
+Hit 7  : <<Eta-example triazole>>;<<C2HBrClN3>>; MF: 753; RMF: 939; Prob: 0.75; CAS:100-00-7; Mw: 181; Lib: <<mainlib>>; Id: 237708; RI: 1410579.
+Hit 8  : <<Theta-example, dichloro->>;<<C5H2Cl3NO2S>>; MF: 752; RMF: 825; Prob: 0.73; CAS:0; Mw: 245; Lib: <<mainlib>>; Id: 186794; RI: 1410576.
+Hit 9  : <<Iota-example>>;<<C6H4Cl2>>; MF: 748; RMF: 824; Prob: 0.65; CAS:100-00-9; Mw: 146; Lib: <<replib>>; Id: 31369; RI: 1360890.
+Hit 10 : <<Kappa-example>>;<<C6H3ClF3N>>; MF: 739; RMF: 885; Prob: 0.50; CAS:100-00-10; Mw: 181; Lib: <<replib>>; Id: 31390; RI: 1409951.

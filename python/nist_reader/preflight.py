@@ -1,0 +1,428 @@
+"""Preflight: is this machine able to run the search we are about to request?
+
+Every check here exists because of something that actually failed during the POC
+(see ``本地验证记录``). The important ones:
+
+* **Profile agreement.** A Tandem profile searching a nominal-mass EI spectrum
+  returns ``*No Hits found*`` for every input, including benzene, with no error
+  anywhere. The only defence is to refuse to start when the INI disagrees with the
+  requested spectrum type.
+* **Automatic Search On.** With it off, spectra are imported and never searched:
+  the result file is simply never written, which presents as a timeout.
+* **Result-file location.** The automation reads and writes in the *program*
+  directory, not the ``WorkDir32`` directory the manual names. A wrong assumption
+  here looks like a silent hang.
+* **Hit ceiling.** The report cannot contain more hits than "Number of Hits to
+  Print" allows, and the default is 2.
+
+The checks are pure reads plus one write probe, and they never modify the NIST
+configuration: an unusable environment is reported, not repaired.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import subprocess
+from dataclasses import dataclass, field
+from typing import Iterable
+
+#: Which ``[MAIN] Mode`` / ``[Search Options] Type`` pair each requested spectrum
+#: type must have, recovered from NIST's own shipped profiles.
+PROFILE_SIGNATURES: dict[str, dict[str, str]] = {
+    "ei": {"Mode": "1", "Type": "1", "label": "EI"},
+    "msms": {"Mode": "2", "Type": "6", "label": "Tandem"},
+}
+
+#: Files the automation needs in the program directory. nistms.exe holds the
+#: automation implementation; nistms$.exe is a 40 KB launcher with none of these
+#: strings and must not be used.
+REQUIRED_FILES = ("nistms.exe", "nistms.ini", "nistms32.dll", "nistcmn.dll")
+
+#: Library marker: every NIST library directory carries a signature file.
+LIBRARY_MARKER = "LIBSIGN.MSD"
+
+_WORKDIR_RE = re.compile(r"^\s*WorkDir32\s*=\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
+_SECTION_RE = re.compile(r"^\s*\[(?P<name>[^\]]+)\]\s*$")
+
+
+class CheckStatus:
+    """Outcome of one check."""
+
+    OK = "ok"
+    WARN = "warn"
+    FAIL = "fail"
+
+
+@dataclass
+class Check:
+    name: str
+    status: str
+    detail: str
+    #: What the user should do about a warn/fail. Empty when self-explanatory.
+    fix: str = ""
+
+
+@dataclass
+class PreflightReport:
+    checks: list[Check] = field(default_factory=list)
+    #: Values read from the profile, echoed into the search report.
+    profile: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def failures(self) -> list[Check]:
+        return [check for check in self.checks if check.status == CheckStatus.FAIL]
+
+    @property
+    def warnings(self) -> list[Check]:
+        return [check for check in self.checks if check.status == CheckStatus.WARN]
+
+    @property
+    def ok(self) -> bool:
+        return not self.failures
+
+    def add(self, name: str, status: str, detail: str, fix: str = "") -> None:
+        self.checks.append(Check(name, status, detail, fix))
+
+    def summary(self) -> str:
+        lines = []
+        for check in self.checks:
+            lines.append(f"[{check.status.upper():4}] {check.name}: {check.detail}")
+            if check.fix:
+                lines.append(f"         -> {check.fix}")
+        return "\n".join(lines)
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "ok": self.ok,
+            "checks": [
+                {"name": c.name, "status": c.status, "detail": c.detail, "fix": c.fix}
+                for c in self.checks
+            ],
+            "profile": dict(self.profile),
+        }
+
+
+def parse_ini_sections(text: str) -> dict[str, dict[str, str]]:
+    """Read an INI file into nested dicts, tolerating NIST's oddities.
+
+    ``configparser`` cannot be used directly: NIST's INI files repeat section names
+    (``[Search Options]`` appears twice) and contain duplicate keys, both of which
+    configparser rejects or silently merges. This parser keeps the first value of
+    the first occurrence of each section, which is what the program itself uses.
+    """
+
+    sections: dict[str, dict[str, str]] = {}
+    current: str | None = None
+    for line in text.replace("\r\n", "\n").split("\n"):
+        section_match = _SECTION_RE.match(line)
+        if section_match:
+            current = section_match.group("name").strip()
+            sections.setdefault(current, {})
+            continue
+        if current is None or "=" not in line or line.lstrip().startswith(";"):
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        # First occurrence wins: the program reads top-down and stops at the first
+        # match, so a later duplicate is not the effective value.
+        sections[current].setdefault(key, value.strip())
+    return sections
+
+
+def read_work_dir(win_ini: pathlib.Path) -> str | None:
+    """The ``[NISTMS] WorkDir32`` value, if readable.
+
+    Reported for information only: the POC showed the automation does not follow it.
+    """
+
+    try:
+        text = win_ini.read_text(encoding="latin-1")
+    except OSError:
+        return None
+    marker = text.find("[NISTMS]")
+    if marker < 0:
+        return None
+    section = text[marker:]
+    match = _WORKDIR_RE.search(section)
+    return match.group(1) if match else None
+
+
+def running_nist_processes() -> list[str]:
+    """Names of live NIST processes that would collide with a search.
+
+    A running instance silently absorbs a new launch and exits, so the caller's
+    wait would time out against a search that never started.
+    """
+
+    try:
+        completed = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq nistms.exe", "/NH"],
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    output = completed.stdout or ""
+    if "nistms.exe" not in output.lower():
+        return []
+    return ["nistms.exe"]
+
+
+def check_program(program_path: pathlib.Path, report: PreflightReport) -> None:
+    """The program copy: present, complete, and not the installation directory."""
+
+    if not program_path.exists():
+        report.add(
+            "program", CheckStatus.FAIL,
+            f"'{program_path}' does not exist",
+            "point programPath at the NIST MS Search runtime copy (see README: build one "
+            "with the program's files and no library subdirectories)",
+        )
+        return
+
+    if program_path.name.lower() == "nistms$.exe":
+        report.add(
+            "program", CheckStatus.FAIL,
+            "programPath points at nistms$.exe, which is a launcher with no automation code",
+            "use nistms.exe; nistms$.exe contains none of the AUTOIMP/SRCREADY strings",
+        )
+        return
+
+    directory = program_path.parent
+    missing = [name for name in REQUIRED_FILES if not (directory / name).exists()]
+    if missing:
+        report.add(
+            "program", CheckStatus.FAIL,
+            f"the program directory is incomplete, missing: {', '.join(missing)}",
+            "rebuild the runtime copy from the NIST program directory, including every "
+            "top-level file except the library subdirectories",
+        )
+        return
+
+    report.add("program", CheckStatus.OK, f"{program_path.name} present in '{directory}'")
+
+
+def check_workdir(
+    work_dir: pathlib.Path,
+    report: PreflightReport,
+    *,
+    probed_writable: bool | None = None,
+    probe_error: str | None = None,
+) -> None:
+    """Writability of the directory the automation actually uses.
+
+    The automation root is the program directory (measured, not documented), so that
+    is what must be writable.
+
+    Who decides: the **Node layer** owns this write, because a Python child process
+    does not inherit an elevated token and can be denied even when the plugin as a
+    whole is allowed to write there. So the caller may pass the outcome of its own
+    probe via ``probed_writable``/``probe_error``. When it does not, this function
+    probes for itself — and treats its own denial as *inconclusive* rather than a
+    failure, because a confined interpreter is not evidence that the plugin cannot
+    write. Reporting it as a failure would block a perfectly good deployment.
+    """
+
+    if not work_dir.exists():
+        report.add(
+            "workdir", CheckStatus.FAIL,
+            f"'{work_dir}' does not exist",
+            "create it, or correct workDir in the plugin config",
+        )
+        return
+
+    if probed_writable is False:
+        report.add(
+            "workdir", CheckStatus.FAIL,
+            f"'{work_dir}' is not writable: {probe_error or 'the plugin could not create a file there'}",
+            "grant the plugin write access to the runtime copy directory; the automation "
+            "writes its locator and result files there",
+        )
+        return
+    if probed_writable is True:
+        report.add("workdir", CheckStatus.OK, f"'{work_dir}' is writable (verified by the caller)")
+        return
+
+    probe = work_dir / ".dsh-nist-write-probe"
+    try:
+        probe.write_text("probe", encoding="ascii")
+        probe.unlink()
+    except OSError as error:
+        report.add(
+            "workdir", CheckStatus.WARN,
+            f"could not verify that '{work_dir}' is writable from this interpreter "
+            f"({type(error).__name__}: {error})",
+            "this probe ran in a confined child process, which is expected; the plugin's "
+            "Node layer performs the authoritative write probe before searching",
+        )
+        return
+
+    report.add("workdir", CheckStatus.OK, f"'{work_dir}' is writable")
+
+
+def check_profile(
+    ini_path: pathlib.Path,
+    spectrum_type: str,
+    requested_hits: int,
+    report: PreflightReport,
+) -> None:
+    """INI profile agreement, automatic search, and the hit ceiling."""
+
+    if not ini_path.exists():
+        report.add(
+            "profile", CheckStatus.FAIL,
+            f"'{ini_path}' not found",
+            "copy settings_EI.INI or settings_MSMS.INI from the NIST program directory "
+            "into the runtime copy as nistms.ini",
+        )
+        return
+
+    sections = parse_ini_sections(ini_path.read_text(encoding="latin-1"))
+    main = sections.get("MAIN", {})
+    options = sections.get("Search Options", {})
+
+    mode = main.get("Mode", "")
+    search_type = options.get("Type", "")
+    report.profile["Mode"] = mode
+    report.profile["Type"] = search_type
+
+    expected = PROFILE_SIGNATURES[spectrum_type]
+    label = expected["label"]
+
+    if not mode or not search_type:
+        report.add(
+            "profile", CheckStatus.FAIL,
+            f"'{ini_path.name}' has no readable Mode/Type (found Mode={mode!r}, Type={search_type!r})",
+            "the runtime copy's INI looks truncated; recopy it from the NIST program directory",
+        )
+    elif mode != expected["Mode"] or search_type != expected["Type"]:
+        report.add(
+            "profile", CheckStatus.FAIL,
+            f"the runtime profile is Mode={mode}/Type={search_type}, but a "
+            f"'{spectrum_type}' search needs Mode={expected['Mode']}/Type={expected['Type']} ({label})",
+            f"copy the {label} profile over the runtime copy's nistms.ini, or request "
+            f"spectrumType={_other_type(spectrum_type)!r} instead. Searching across "
+            "profiles returns 'No Hits found' for every spectrum, including references",
+        )
+    else:
+        report.add("profile", CheckStatus.OK, f"runtime profile is {label} (Mode={mode}/Type={search_type})")
+
+    automatic = options.get("Automatic", "")
+    report.profile["Automatic"] = automatic
+    if automatic == "1":
+        report.add("auto-search", CheckStatus.OK, "Automatic Search On is enabled")
+    else:
+        report.add(
+            "auto-search", CheckStatus.FAIL,
+            f"Automatic Search On is off ([Search Options] Automatic={automatic!r})",
+            "in NIST MS Search open Options > Library Search Options > Automation and tick "
+            "'Automatic Search On', or set Automatic=1 in the runtime copy's nistms.ini; "
+            "without it the spectrum is imported and never searched, so no result file appears",
+        )
+
+    hits_text = options.get("Hits to Print", "")
+    report.profile["Hits to Print"] = hits_text
+    try:
+        allowed = int(hits_text)
+    except (TypeError, ValueError):
+        report.add(
+            "hit-ceiling", CheckStatus.WARN,
+            f"'Hits to Print' is unreadable ({hits_text!r}); assuming the default of 2",
+            "set Hits to Print=N in the Automation tab so the report size is predictable",
+        )
+        allowed = 2
+    if allowed < requested_hits:
+        report.add(
+            "hit-ceiling", CheckStatus.WARN,
+            f"the profile prints at most {allowed} hits but topN={requested_hits} was requested; "
+            f"the report will contain at most {allowed}",
+            f"raise 'Hits to Print' to at least {requested_hits} in the Automation tab "
+            "(it defaults to 2)",
+        )
+    else:
+        report.add("hit-ceiling", CheckStatus.OK, f"Hits to Print={allowed} covers topN={requested_hits}")
+
+
+def _other_type(spectrum_type: str) -> str:
+    return "msms" if spectrum_type == "ei" else "ei"
+
+
+def check_libraries(library_dirs: Iterable[pathlib.Path], report: PreflightReport) -> None:
+    """Every target library must be a real NIST library directory."""
+
+    checked = 0
+    for directory in library_dirs:
+        if not directory.is_dir():
+            report.add(
+                "libraries", CheckStatus.FAIL,
+                f"'{directory}' is not a directory",
+                "correct libraryDirs in the plugin config",
+            )
+            continue
+        if not (directory / LIBRARY_MARKER).exists():
+            report.add(
+                "libraries", CheckStatus.FAIL,
+                f"'{directory.name}' has no {LIBRARY_MARKER}, so it is not a NIST library",
+                "point libraryDirs at the real library directories, and never write into them",
+            )
+            continue
+        checked += 1
+    if checked:
+        report.add("libraries", CheckStatus.OK, f"{checked} library director{'y' if checked == 1 else 'ies'} verified")
+
+
+def check_environment(
+    *,
+    program_path: pathlib.Path,
+    work_dir: pathlib.Path,
+    ini_path: pathlib.Path,
+    library_dirs: Iterable[pathlib.Path],
+    spectrum_type: str,
+    requested_hits: int,
+    win_ini: pathlib.Path | None = None,
+    work_dir_writable: bool | None = None,
+    work_dir_probe_error: str | None = None,
+) -> PreflightReport:
+    """Run every check and return the report.
+
+    ``work_dir_writable``/``work_dir_probe_error`` carry the Node layer's own write
+    probe, which is authoritative; without them the writability check degrades to a
+    warning rather than a false failure.
+    """
+
+    if spectrum_type not in PROFILE_SIGNATURES:
+        raise ValueError(f"spectrumType must be one of {sorted(PROFILE_SIGNATURES)}, got {spectrum_type!r}")
+
+    report = PreflightReport()
+    check_program(program_path, report)
+    check_workdir(
+        work_dir, report,
+        probed_writable=work_dir_writable, probe_error=work_dir_probe_error,
+    )
+    check_profile(ini_path, spectrum_type, requested_hits, report)
+    check_libraries(library_dirs, report)
+
+    processes = running_nist_processes()
+    if processes:
+        report.add(
+            "concurrency", CheckStatus.FAIL,
+            f"{', '.join(processes)} is already running",
+            "close NIST MS Search first: a running instance absorbs a new launch and "
+            "exits, so the search silently never starts",
+        )
+    else:
+        report.add("concurrency", CheckStatus.OK, "no NIST instance is running")
+
+    if win_ini is not None:
+        work_dir_value = read_work_dir(win_ini)
+        if work_dir_value is not None:
+            report.profile["WorkDir32"] = work_dir_value
+            # Informational: the POC proved the automation ignores this for the
+            # locator and result files, so a mismatch is not a failure.
+            report.add(
+                "workdir-context", CheckStatus.OK,
+                f"WIN.INI WorkDir32={work_dir_value} (context only; the automation uses the "
+                "program directory)",
+            )
+
+    return report
