@@ -165,8 +165,15 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
     warnings = list(selected.warnings)
 
     # A Tandem search needs a precursor. Reading it from the file is preferred; an
-    # explicit argument overrides; a guess is never made.
-    precursor = float(precursor_from_args) if precursor_from_args is not None else selected.precursor_mz
+    # explicit argument overrides; a guess is never made. Which of the two supplied
+    # the value is recorded, because a precursor of unknown origin makes the result
+    # unexplainable after the fact.
+    if precursor_from_args is not None:
+        precursor = float(precursor_from_args)
+        precursor_source = "argument"
+    else:
+        precursor = selected.precursor_mz
+        precursor_source = "file" if precursor is not None else None
     if spectrum_type == "msms" and precursor is None:
         raise OpError(
             "NO_PRECURSOR",
@@ -214,6 +221,8 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
         "retentionTimeMin": selected.retention_time_min,
         "msLevel": selected.ms_level,
         "precursorMz": precursor,
+        "precursorSource": precursor_source,
+        "polarity": selected.polarity,
         "peakCount": facts["peakCount"],
         "peaksDroppedForBudget": facts["peaksDroppedForBudget"],
         "mzDecimals": facts["mzDecimals"],
@@ -237,6 +246,8 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
             "mode": args.get("mode", "nearest"),
             "msLevel": selected.ms_level,
             "precursorMz": precursor,
+            "precursorSource": precursor_source,
+            "polarity": selected.polarity,
             "peakCount": facts["peakCount"],
             "basePeakMz": selected.base_peak_mz,
             "basePeakIntensity": selected.base_peak_intensity,

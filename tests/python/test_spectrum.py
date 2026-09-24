@@ -2,19 +2,24 @@
 
 The CSV paths are pure standard library and always run, so the filter, selection and
 merge rules are covered on any machine. The mzML paths additionally need pymzML and a
-real converted file; point ``DSH_NIST_REAL_DATA`` at a directory holding the pair
+real converted file, as the pair
 
     <name>.mzML
     <name>/spectrum_rt<retention>min.csv
 
-to exercise them. Without it those cases skip themselves, which keeps the suite green
-in a bare checkout while still testing the real reader where it can be tested.
+point ``DSH_NIST_REAL_DATA`` at the mzML to choose one explicitly; when the variable is
+unset the workspace's own ``output`` is searched instead, so the mzML cases run by
+default wherever a converted run exists. Only a workspace with no converted run at all
+skips them, and the skip says which paths were tried rather than staying silent: an
+mzML backend that is never exercised is how a position-vs-id defect survived here
+unnoticed.
 """
 
 from __future__ import annotations
 
 import os
 import pathlib
+import re
 import sys
 import unittest
 
@@ -23,8 +28,81 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "python"))
 from nist_reader import spectrum as spec  # noqa: E402
 
 
+def _repository_fallback() -> tuple[pathlib.Path, pathlib.Path, float] | None:
+    """Find a real converted run sitting beside the checkout.
+
+    ``DSH_NIST_REAL_DATA`` remains the documented way to point the suite at a run,
+    but a gate that is *silent* when it is unset is how the mzML backend went
+    untested for so long: every mzML case skipped and the suite stayed green. So
+    when the variable is absent, the workspace's own ``output`` is searched,
+    which is where ``dsh-ms`` writes. A missing file is reported as a skip that
+    says so, never as a pass.
+
+    Candidates are ranked by the distinct ms levels they actually contain, and the
+    retention time is taken from a peak CSV that exists on disk, because the cases
+    below assert on both MS1 and MS2 selections and a run holding one level cannot
+    drive all of them.
+    """
+
+    tests_dir = pathlib.Path(__file__).resolve().parent
+    best: tuple[tuple[int, int, int], pathlib.Path, pathlib.Path, float] | None = None
+    for root in (tests_dir, *tests_dir.parents[:4]):
+        output_dir = root / "output"
+        if not output_dir.is_dir():
+            continue
+        for mzml in sorted(output_dir.glob("*.mzML")):
+            run_dir = mzml.with_suffix("")
+            if not run_dir.is_dir():
+                continue
+            usable: list[tuple[float, pathlib.Path]] = []
+            for csv_path in sorted(run_dir.glob("spectrum_rt*min.csv")):
+                match = re.search(r"rt([0-9]+(?:\.[0-9]+)?)min", csv_path.name)
+                if match:
+                    usable.append((float(match.group(1)), csv_path))
+            if not usable:
+                continue
+            retention, csv_path = min(usable)
+            # Rank by: most distinct ms levels, then most usable retention times,
+            # then the smallest file (a fast test).
+            rank = (-len(_distinct_ms_levels(mzml)), -len(usable), mzml.stat().st_size)
+            if best is None or rank < best[0]:
+                best = (rank, mzml, csv_path, retention)
+
+    if best is None:
+        return None
+    _, mzml, csv_path, retention = best
+    return mzml, csv_path, retention
+
+
+def _distinct_ms_levels(path: pathlib.Path) -> set[int]:
+    """The ms levels present in a file, or an empty set if pymzML cannot say.
+
+    Best-effort and deliberately quiet: this only ranks candidate fixtures, and a
+    file that cannot be read here will fail loudly in the tests themselves.
+    """
+
+    try:
+        import pymzml  # noqa: PLC0415 - optional, only needed to rank fixtures
+
+        reader = pymzml.run.Reader(str(path))
+    except Exception:  # noqa: BLE001
+        return set()
+    try:
+        return {
+            int(spectrum.ms_level)
+            for spectrum in reader
+            if getattr(spectrum, "ms_level", None)
+        }
+    except Exception:  # noqa: BLE001
+        return set()
+    finally:
+        close = getattr(reader, "close", None)
+        if callable(close):
+            close()
+
+
 def _real_data_paths() -> tuple[pathlib.Path, pathlib.Path, float] | None:
-    """The optional real-data pair named by ``DSH_NIST_REAL_DATA``.
+    """The real-data pair, from ``DSH_NIST_REAL_DATA`` or from the workspace.
 
     The variable points at the mzML file; the peak CSV is expected beside it in a
     directory named after the run, as ``dsh-ms`` writes it.
@@ -32,7 +110,7 @@ def _real_data_paths() -> tuple[pathlib.Path, pathlib.Path, float] | None:
 
     configured = os.environ.get("DSH_NIST_REAL_DATA", "").strip()
     if not configured:
-        return None
+        return _repository_fallback()
     mzml = pathlib.Path(configured)
     if not mzml.exists():
         return None
@@ -188,7 +266,7 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(selected.top_peaks(2), [(20.0, 9.0), (30.0, 4.0)])
 
 
-@unittest.skipUnless(_real_mzml_ready(), "needs pymzML and DSH_NIST_REAL_DATA pointing at an mzML file")
+@unittest.skipUnless(_real_mzml_ready(), f"no real mzML run found (set DSH_NIST_REAL_DATA); looked for output/*.mzML")
 class RealMzmlTests(unittest.TestCase):
     """The mzML backend, against a real converted run.
 
@@ -254,21 +332,121 @@ class RealMzmlTests(unittest.TestCase):
         self.assertTrue(any("closest scan is" in warning for warning in outside.warnings))
 
     def test_a_missing_ms_level_is_reported_with_the_levels_present(self):
-        # This run is MS1-only; asking for MS2 must name the levels that do exist
-        # rather than returning an arbitrary scan.
+        # Asking for a level the run does not hold must name the levels that do exist
+        # rather than returning an arbitrary scan. The absent level is computed, not
+        # hardcoded as MS2: a converted MS/MS run legitimately has MS2, and a fixture
+        # that happens to hold it would turn this test into a false alarm.
+        index, reader = spec.build_scan_index(REAL_MZML)
+        try:
+            present = sorted(set(index.ms_levels))
+        finally:
+            reader.close()
+        absent = max(present) + 1
+
         with self.assertRaises(spec.SpectrumError) as caught:
-            spec.select_spectrum(REAL_MZML, retention_time_min=REAL_RT, ms_level=2)
+            spec.select_spectrum(REAL_MZML, retention_time_min=REAL_RT, ms_level=absent)
         self.assertEqual(caught.exception.code, "NO_MS_LEVEL")
         self.assertIn("available levels", caught.exception.message)
 
     def test_csv_and_mzml_agree_on_the_same_spectrum(self):
         if REAL_CSV is None or not REAL_CSV.exists():
             self.skipTest(f"peak CSV missing: {REAL_CSV}")
+        # The pair written by dsh-ms is named after the MS2 scan it exported, so the
+        # comparison has to be against that scan. Peak *counts* are deliberately not
+        # compared: the export is the vendor peek list under its own budget, while
+        # `select_spectrum` reads the raw arrays, so equal counts would be a
+        # coincidence and an unequal count says nothing about either reader. The
+        # shared invariant is which peak is strongest and where.
         from_csv = spec.select_spectrum(REAL_CSV)
-        from_mzml = spec.select_spectrum(REAL_MZML, retention_time_min=REAL_RT, ms_level=1)
-        # The two plugins must not disagree about what a spectrum contains.
-        self.assertEqual(from_csv.peak_count, from_mzml.peak_count)
-        self.assertAlmostEqual(from_csv.base_peak_mz or 0.0, from_mzml.base_peak_mz or 0.0, places=1)
+        from_mzml = spec.select_spectrum(
+            REAL_MZML, retention_time_min=REAL_RT, ms_level=2, mode="nearest",
+        )
+        self.assertEqual(from_csv.retention_time_min, REAL_RT)
+        self.assertAlmostEqual(from_mzml.retention_time_min or 0.0, REAL_RT, places=4)
+        self.assertAlmostEqual(
+            from_csv.base_peak_mz or 0.0, from_mzml.base_peak_mz or 0.0, places=2,
+        )
+        self.assertAlmostEqual(
+            from_csv.base_peak_intensity or 0.0,
+            from_mzml.base_peak_intensity or 0.0,
+            delta=abs(from_mzml.base_peak_intensity or 1.0) * 0.001,
+        )
+
+    def test_a_non_contiguous_spectrum_id_does_not_break_selection(self):
+        """A position is not an id, and the id sequence is not 1..n.
+
+        pymzML's integer subscript is the native id, so a reader that passes a
+        position fails with "Spectrum ID should be between A and B" on a healthy
+        file. Assert the fixture genuinely has that shape first: without the guard
+        this test would pass on a file whose ids happen to equal 1..n, which is
+        exactly the coincidence that hid the defect.
+        """
+
+        index, reader = spec.build_scan_index(REAL_MZML)
+        try:
+            ids = [value for value in index.spectrum_ids if value is not None]
+            self.assertGreater(len(ids), 1, "the fixture must have several spectra")
+            self.assertNotEqual(
+                ids, list(range(1, len(ids) + 1)),
+                "this fixture's ids are contiguous, so it cannot detect a "
+                "position-vs-id confusion; point DSH_NIST_REAL_DATA at a "
+                "ProteoWizard-converted run",
+            )
+
+            # The plugin's own index must be able to fetch every scan it indexed.
+            for position in range(len(index.spectrum_ids)):
+                identifier = index.spectrum_ids[position]
+                if identifier is None:
+                    continue
+                fetched = spec._spectrum_at(reader, position, index.spectrum_ids)
+                self.assertEqual(int(fetched.ID), identifier)
+        finally:
+            reader.close()
+
+    def test_every_mode_survives_a_non_contiguous_id(self):
+        # nearest, apex and window all read a spectrum; a defect in the read path
+        # takes all three down together, so all three are exercised.
+        for mode in ("nearest", "apex", "window"):
+            with self.subTest(mode=mode):
+                selected = spec.select_spectrum(
+                    REAL_MZML, mode=mode, retention_time_min=REAL_RT, window_min=0.05,
+                    ms_level=1,
+                )
+                self.assertGreater(selected.peak_count, 0)
+
+    def test_an_ms2_precursor_is_read_from_the_file(self):
+        """msconvert records the selected ion without a spectrumRef.
+
+        ``spectrum.precursors`` raises on that shape, so a precursors-first reader
+        returns no precursor at all and a Tandem search is forced to guess or to
+        demand the value from the caller. The value is in the file; it is read.
+        """
+
+        ms2_scans = None
+        index, reader = spec.build_scan_index(REAL_MZML)
+        try:
+            ms2_scans = [
+                position for position, level in enumerate(index.ms_levels) if level >= 2
+            ]
+            if not ms2_scans:
+                self.skipTest("the fixture has no MS2 scans")
+            recovered = [index.precursor_mz[position] for position in ms2_scans]
+        finally:
+            reader.close()
+
+        self.assertTrue(
+            all(value is not None for value in recovered),
+            f"{sum(1 for value in recovered if value is None)} of {len(ms2_scans)} MS2 scans "
+            "yielded no precursor, though the file records one for each",
+        )
+
+        # And it reaches the returned spectrum, with its provenance recorded.
+        selected = spec.select_spectrum(
+            REAL_MZML, mode="nearest", retention_time_min=REAL_RT, ms_level=2,
+        )
+        self.assertIsNotNone(selected.precursor_mz)
+        self.assertEqual(selected.precursor_source, "file")
+        self.assertIn(selected.polarity, {"positive", "negative", None})
 
 
 if __name__ == "__main__":

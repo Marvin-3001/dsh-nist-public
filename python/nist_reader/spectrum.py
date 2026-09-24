@@ -43,6 +43,14 @@ class Spectrum:
     ms_level: int = 1
     retention_time_min: float | None = None
     precursor_mz: float | None = None
+    #: Where `precursor_mz` came from: "file" when the mzML recorded it, "argument"
+    #: when the caller passed it. A result that cannot say which of the two it used
+    #: is not explainable after the fact, which is the whole point of the snapshot.
+    precursor_source: str | None = None
+    #: Acquisition polarity ("positive" / "negative") as the file records it. The
+    #: adduct is a property of the acquisition, so it is read from the data rather
+    #: than inferred from a library entry's name.
+    polarity: str | None = None
     source: str = ""
     warnings: list[str] = field(default_factory=list)
 
@@ -70,11 +78,22 @@ class Spectrum:
 
 @dataclass
 class ScanIndex:
-    """Retention time, ms level and precursor for every spectrum, in file order."""
+    """Retention time, ms level and precursor for every spectrum, in file order.
+
+    `spectrum_ids` is the translation between the two coordinate systems that
+    pymzML keeps apart: the **position** of a scan in the file (the subscript of
+    every other list here) and its **native id**, which is what pymzML's integer
+    subscript wants. ProteoWizard writes the vendor scan number as the native id,
+    so the id sequence is not ``1..n`` and the two must never be conflated.
+    """
 
     emission_times: list[float]
     ms_levels: list[int]
     precursor_mz: list[float | None]
+    #: Position -> native id, or None where the id is not a plain integer.
+    spectrum_ids: list[int | None] = field(default_factory=list)
+    #: Position -> "positive" / "negative", or None where the file does not say.
+    polarities: list[str | None] = field(default_factory=list)
 
 
 # --------------------------------------------------------------------------- #
@@ -175,14 +194,60 @@ def _import_pymzml() -> Any:
     return pymzml
 
 
+#: cvParam accessions the precursor and polarity readers rely on.
+_SELECTED_ION_MZ = "MS:1000744"
+_ISOLATION_WINDOW_TARGET_MZ = "MS:1000827"
+_POSITIVE_SCAN = "MS:1000130"
+_NEGATIVE_SCAN = "MS:1000129"
+
+
 def _precursor_of(spectrum: Any) -> float | None:
     """Best-effort precursor m/z from a pymzml spectrum object.
 
-    msconvert writes the selected ion in ``precursorList``; different pymzml
-    releases expose it slightly differently, so several shapes are tried and a
-    missing value stays ``None`` rather than becoming a guess.
+    The order of the attempts matters. ``spectrum.precursors`` is tried **last**,
+    because it requires every ``<precursor>`` element to carry a ``spectrumRef``
+    attribute and raises ``TypeError`` when one does not: msconvert records only
+    ``isolationWindow`` and ``selectedIonList`` for a data-dependent MS/MS scan, so
+    on Agilent output that path raises rather than returning nothing, and a
+    ``precursors``-first implementation can never reach its own fallback.
+    ``selected_precursors`` needs no ``spectrumRef`` and is asked first.
+
+    A missing value stays ``None`` rather than becoming a guess.
     """
 
+    # 1. selected_precursors: no spectrumRef required, so msconvert output works.
+    try:
+        selected = spectrum.selected_precursors
+    except Exception:  # noqa: BLE001 - pymzml raises assorted types on odd files
+        selected = None
+    for item in selected or []:
+        value = item.get("mz") if isinstance(item, dict) else None
+        if isinstance(value, (int, float)) and value > 0:
+            return float(value)
+
+    # 2. The cvParams themselves: selected ion m/z, degrading to the isolation
+    #    window target, which is the best remaining statement of intent.
+    try:
+        element = spectrum.element
+    except Exception:  # noqa: BLE001
+        element = None
+    if element is not None:
+        window_target: float | None = None
+        for cv in element.iter():
+            try:
+                number = float(cv.get("value"))
+            except (TypeError, ValueError):
+                continue
+            accession = cv.get("accession")
+            if accession == _SELECTED_ION_MZ:
+                return number
+            if accession == _ISOLATION_WINDOW_TARGET_MZ and window_target is None:
+                window_target = number
+        if window_target is not None:
+            return window_target
+
+    # 3. The original path, kept as a last resort: it works on files whose
+    #    precursors carry spectrumRef, and raises (caught here) on those that do not.
     try:
         precursor_list = spectrum.precursors
     except Exception:  # noqa: BLE001 - pymzml raises assorted types on odd files
@@ -215,6 +280,43 @@ def _precursor_of(spectrum: Any) -> float | None:
     return None
 
 
+def _polarity_of(spectrum: Any) -> str | None:
+    """Acquisition polarity as the file states it, or None when it does not.
+
+    This is read rather than assumed: the adduct an analysis uses is a property of
+    the acquisition, and inferring it from a library entry's name has already
+    produced one wrong interpretation of a real run.
+    """
+
+    try:
+        element = spectrum.element
+    except Exception:  # noqa: BLE001
+        element = None
+    if element is None:
+        return None
+    for cv in element.iter():
+        accession = cv.get("accession")
+        if accession == _POSITIVE_SCAN:
+            return "positive"
+        if accession == _NEGATIVE_SCAN:
+            return "negative"
+    return None
+
+
+def _integer_id_of(spectrum: Any) -> int | None:
+    """The native id as the integer pymzML accepts as a subscript, or None.
+
+    The id is a string in an indexed mzML, so it is converted here once, at index
+    time, where a failure is still attributable to one spectrum rather than to
+    whatever the caller asked for.
+    """
+
+    try:
+        return int(getattr(spectrum, "ID"))
+    except (TypeError, ValueError):
+        return None
+
+
 def build_scan_index(path: pathlib.Path) -> tuple[ScanIndex, Any]:
     """One pass over an mzML file: retention times, ms levels, precursors.
 
@@ -226,13 +328,17 @@ def build_scan_index(path: pathlib.Path) -> tuple[ScanIndex, Any]:
     times: list[float] = []
     levels: list[int] = []
     precursors: list[float | None] = []
+    ids: list[int | None] = []
+    polarities: list[str | None] = []
     for spectrum in reader:
         level = getattr(spectrum, "ms_level", None)
         level = int(level) if isinstance(level, (int, float)) and level >= 1 else 1
         times.append(_retention_time_of(spectrum))
         levels.append(level)
         precursors.append(_precursor_of(spectrum) if level >= 2 else None)
-    return ScanIndex(times, levels, precursors), reader
+        ids.append(_integer_id_of(spectrum))
+        polarities.append(_polarity_of(spectrum))
+    return ScanIndex(times, levels, precursors, ids, polarities), reader
 
 
 def _read_peaks(spectrum: Any) -> tuple[list[float], list[float]]:
@@ -522,7 +628,7 @@ def select_spectrum(
         else:
             totals = []
             for global_index in wanted:
-                spectrum = _spectrum_at(reader, global_index)
+                spectrum = _spectrum_at(reader, global_index, index.spectrum_ids)
                 peaks_mz, peaks_intensity = _read_peaks(spectrum)
                 totals.append(sum(peaks_intensity))
             local = apex_index(restricted_times, totals, retention_time_min, window_min)
@@ -552,7 +658,7 @@ def select_spectrum(
             precursor: float | None = None
             level = 1
             for global_index in chosen:
-                spectrum = _spectrum_at(reader, global_index)
+                spectrum = _spectrum_at(reader, global_index, index.spectrum_ids)
                 peaks_mz, peaks_intensity = _read_peaks(spectrum)
                 peak_lists.append((peaks_mz, peaks_intensity))
                 if precursor is None and index.precursor_mz[global_index] is not None:
@@ -563,7 +669,7 @@ def select_spectrum(
             scans_used = len(chosen)
         else:
             global_index = chosen[0]
-            spectrum = _spectrum_at(reader, global_index)
+            spectrum = _spectrum_at(reader, global_index, index.spectrum_ids)
             mz, intensity = _read_peaks(spectrum)
             precursor = index.precursor_mz[global_index]
             level = index.ms_levels[global_index]
@@ -585,12 +691,18 @@ def select_spectrum(
                 "a Tandem search needs one, so pass precursorMz explicitly"
             )
 
+        # Polarity is a property of the scan that was chosen; every scan in a run
+        # normally shares it, and the first of the selection represents the query.
+        polarity = index.polarities[chosen[0]] if chosen else None
+
         return Spectrum(
             mz=mz,
             intensity=intensity,
             ms_level=level,
             retention_time_min=used_rt,
             precursor_mz=precursor,
+            precursor_source="file" if precursor is not None else None,
+            polarity=polarity,
             source=str(path),
             warnings=warnings + ([f"merged {scans_used} scans"] if mode == "window" else []),
         )
@@ -600,7 +712,37 @@ def select_spectrum(
             close()
 
 
-def _spectrum_at(reader: Any, index: int) -> Any:
-    """Fetch spectrum `index` (1-based for pymzml) from an open reader."""
+def _spectrum_at(reader: Any, index: int, spectrum_ids: Sequence[int | None]) -> Any:
+    """Fetch the spectrum at **position** `index` from an open reader.
 
-    return reader[index + 1]
+    pymzML's integer subscript is the spectrum's native id, not its position, and
+    the two are different coordinate systems: the id sequence is not contiguous,
+    because ProteoWizard writes the vendor scan number (``2736, 3744, 4753, ...``).
+    Subscripting with a position therefore fails on a perfectly healthy file with
+    ``Spectrum ID should be between A and B``, which reads like file corruption and
+    sends the diagnosis in the wrong direction. The position is translated through
+    the id recorded while indexing, and the translation's failure modes are named
+    rather than left as pymzML's bare ``Exception``.
+    """
+
+    if index < 0 or index >= len(spectrum_ids):
+        raise SpectrumError(
+            "SCAN_INDEX_STALE",
+            f"position {index} is outside the scan index, which holds "
+            f"{len(spectrum_ids)} spectra",
+        )
+    identifier = spectrum_ids[index]
+    if identifier is None:
+        raise SpectrumError(
+            "NON_NUMERIC_SPECTRUM_ID",
+            f"the spectrum at position {index} has a native id this reader cannot use as "
+            "an integer subscript; pass a peak CSV written by ms_spectrum instead",
+        )
+    try:
+        return reader[identifier]
+    except Exception as error:  # noqa: BLE001 - pymzml raises a bare Exception here
+        raise SpectrumError(
+            "SPECTRUM_READ_FAILED",
+            f"could not read spectrum ID {identifier} (position {index}) from the mzML: "
+            f"{error}",
+        ) from error
