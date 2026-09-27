@@ -231,6 +231,7 @@ test('a search completes on SRCREADY.TXT even though the process never exits', a
     const query = join(runtime.root, 'q.msp')
     writeFileSync(query, 'Name: x\r\n')
     let terminated = false
+    let waited = false
 
     const outcome = await runSearch({
       programPath: runtime.programPath,
@@ -244,7 +245,11 @@ test('a search completes on SRCREADY.TXT even though the process never exits', a
       spawn: () => {
         writeFileSync(join(runtime.programDir, READY_NAME), 'ok')
         writeFileSync(join(runtime.programDir, RESULT_NAME), 'Unknown: x   *No Hits found*\n')
-        return { pid: 42, terminate: () => { terminated = true }, waitForExit: async () => {} }
+        return {
+          pid: 42,
+          terminate: () => { terminated = true },
+          waitForExit: async () => { waited = true },
+        }
       },
       wait: async () => {},
       onDiagnostic: () => {},
@@ -254,6 +259,7 @@ test('a search completes on SRCREADY.TXT even though the process never exits', a
     assert.match(readFileSync(outcome.resultPath, 'latin1'), /No Hits found/)
     assert.ok(outcome.specLine.endsWith('OVERWRITE'))
     assert.equal(terminated, true, 'the instance must be released after the search')
+    assert.equal(waited, true, 'and its exit must be awaited before the call returns')
   } finally {
     runtime.cleanup()
   }
@@ -265,6 +271,7 @@ test('a running process that never signals is a timeout, and the scene is preser
     const query = join(runtime.root, 'q.msp')
     writeFileSync(query, 'Name: x\r\n')
     let terminated = false
+    let waited = false
 
     await assert.rejects(
       () => runSearch({
@@ -273,7 +280,11 @@ test('a running process that never signals is a timeout, and the scene is preser
         queryPath: query,
         specPath: join(runtime.programDir, 'spec.fil'),
         searchTimeoutS: 0.01,
-        spawn: () => ({ pid: 7, terminate: () => { terminated = true }, waitForExit: async () => {} }),
+        spawn: () => ({
+          pid: 7,
+          terminate: () => { terminated = true },
+          waitForExit: async () => { waited = true },
+        }),
         wait: async () => {},
       }),
       (error) => {
@@ -287,6 +298,7 @@ test('a running process that never signals is a timeout, and the scene is preser
       },
     )
     assert.equal(terminated, true)
+    assert.equal(waited, true, 'termination must be awaited, not fire-and-forget')
   } finally {
     runtime.cleanup()
   }
@@ -297,6 +309,8 @@ test('a ready signal without a result file names the Automatic Search On cause',
   try {
     const query = join(runtime.root, 'q.msp')
     writeFileSync(query, 'Name: x\r\n')
+    let terminated = false
+    let waited = false
     await assert.rejects(
       () => runSearch({
         programPath: runtime.programPath,
@@ -306,16 +320,25 @@ test('a ready signal without a result file names the Automatic Search On cause',
         searchTimeoutS: 2,
         spawn: () => {
           writeFileSync(join(runtime.programDir, READY_NAME), 'ok')
-          return { pid: 8, terminate: () => {}, waitForExit: async () => {} }
+          return {
+            pid: 8,
+            terminate: () => { terminated = true },
+            waitForExit: async () => { waited = true },
+          }
         },
         wait: async () => {},
       }),
       (error) => {
         assert.equal(error.code, 'NO_RESULT_FILE')
         assert.match(error.message, /Automatic Search On/)
+        assert.match(error.message, /has been stopped/)
         return true
       },
     )
+    // This exit used to skip termination entirely, leaving a resident nistms.exe
+    // that made the plugin's own preflight refuse every later search.
+    assert.equal(terminated, true, 'an exit without a result file must still stop the instance')
+    assert.equal(waited, true, 'and must await the exit before reporting the failure')
   } finally {
     runtime.cleanup()
   }

@@ -157,6 +157,7 @@ nist_hits    resultPath=C:/out/nist/logs/r20260101-120000.SRCRESLT.txt
 | `precursorMz` | MS/MS 的母离子 m/z；覆盖文件里读到的值 |
 | `mzMin` / `mzMax` / `minIntensity` / `minRelativePercent` | 提交前的峰过滤；`minRelativePercent` 按基峰百分比裁掉弱峰（默认 0 = 不裁） |
 | `mergeTolerance` | `window` 合并时视为同一峰的 m/z 跨度，默认 0.01 Da |
+| `peakBudgetBytes` | 提交谱**峰表块**的字节预算，默认 `140000`（NIST 声明的谱图上限）。超预算时按强度从最弱开始裁，报告写明裁了多少。调大不会突破 NIST 自己的限制（它仍会裁，而且那一刀不会被报告） |
 | `topN` | 报告显示多少条命中 |
 | `outputDir` | 产物目录；默认是调用会话工作区的 `output` |
 
@@ -165,7 +166,11 @@ nist_hits    resultPath=C:/out/nist/logs/r20260101-120000.SRCRESLT.txt
 - **MS/MS 必须有母离子**：优先从 mzML 的 precursor 列表读；读不到就**不猜**，直接报错要求显式传
   `precursorMz`。EI 谱不接受母离子，传了会被省略并给出一条警告。
 - 想要的保留时间离最近一张谱超过 1 分钟时，会给出警告（通常意味着选错了 run 或时间点）。
-- 单张谱超过 NIST 的峰表预算（约 140 KB）时，插件会按强度裁掉最弱的峰，并在报告里写明裁了多少。
+- 单张谱超过 `peakBudgetBytes`（默认约 140 KB）时，插件会按强度裁掉最弱的峰，并在报告里写明裁了多少。
+  裁剪在**一次遍历**内决定（早先的逐峰试渲染版本要跑满 worker 的
+  900 秒请求上限才被杀掉）。
+- **检索结束后进程一定被停止，且会等到退出被观测到**：超时、没有结果文件、成功三条出口都走同一个
+  终止路径。残留一个 `nistms.exe` 会让后续每一次检索都被预检的并发检查拒绝。
 - 选谱结果、过滤参数、NIST 档位等都会写进报告的**参数快照** —— 没有它，同一个结果无法解释也无法复现。
 
 ### 产物

@@ -33,6 +33,10 @@ DEFAULT_PEAK_BUDGET_BYTES = 140_000
 #: A peak closer to zero than this is not a peak.
 _MIN_MZ = 0.0
 
+#: Bytes between two peak lines inside a record. Counted from the separator string
+#: itself so the budget measurement and the rendered record cannot drift apart.
+_SEPARATOR_BYTES = len("\r\n")
+
 _NUM_PEAKS_RE = re.compile(r"^\s*Num\s*Peaks\s*:\s*(\d+)\s*$", re.IGNORECASE)
 _FIELD_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9 /#_.\-]*?)\s*:\s*(.*)$")
 _PEAK_PAIR_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*[:,;|]?\s*([0-9]+(?:\.[0-9]+)?)")
@@ -47,6 +51,23 @@ class MspError(ValueError):
         self.message = message
 
 
+def _line_width(mz_decimals: int) -> int:
+    """Field width reserved for the m/z column at a given precision."""
+
+    return max(4 + mz_decimals, 8)
+
+
+def _peak_line(mz: float, intensity: float, *, width: int, mz_decimals: int) -> str:
+    """Render exactly one peak, without its separator.
+
+    The budget calculation and the writer both go through this function, so a
+    change to the format cannot make the measured size disagree with the written
+    size.
+    """
+
+    return f"{mz:>{width}.{mz_decimals}f} {int(round(intensity)):>7d}; "
+
+
 def _format_peak_line(peaks: Sequence[tuple[float, float]], mz_decimals: int) -> str:
     """Render peaks the way NIST's own exporter does.
 
@@ -55,11 +76,11 @@ def _format_peak_line(peaks: Sequence[tuple[float, float]], mz_decimals: int) ->
     would leave lone LF bytes that NIST's reader is not promised to accept.
     """
 
-    width = max(4 + mz_decimals, 8)
-    lines = []
-    for mz, intensity in peaks:
-        lines.append(f"{mz:>{width}.{mz_decimals}f} {int(round(intensity)):>7d}; ")
-    return "\r\n".join(lines)
+    width = _line_width(mz_decimals)
+    return "\r\n".join(
+        _peak_line(mz, intensity, width=width, mz_decimals=mz_decimals)
+        for mz, intensity in peaks
+    )
 
 
 def _normalize_peaks(
@@ -73,6 +94,14 @@ def _normalize_peaks(
     peaks, matching what NIST itself does with an oversized spectrum, so the
     surviving spectrum is the one the search would have used anyway — the
     difference is that we can report it.
+
+    The trim is decided in one pass instead of by dropping one peak per trial
+    render. Dropping a peak can only *lower* the precision the list needs, never
+    raise it, so the size measured with the full list's precision is an upper
+    bound on the size of any subset of it; cutting down to that bound and then
+    confirming with the real renderer is sufficient. Measured on a large
+    spectrum at the default budget: ~1 s here, against >900 s for the per-peak
+    loop this replaced (which made the worker hit its request deadline).
     """
 
     cleaned: list[tuple[float, float]] = []
@@ -92,21 +121,57 @@ def _normalize_peaks(
 
     cleaned.sort(key=lambda pair: pair[0])
 
-    dropped = 0
-    while True:
-        rendered = _format_peak_line(cleaned, _decimals_for(cleaned))
-        if len(rendered.encode("ascii", errors="replace")) <= budget_bytes:
-            return cleaned, dropped
-        if len(cleaned) <= 1:
-            raise MspError(
-                "PEAK_BUDGET",
-                f"a single peak already exceeds the {budget_bytes}-byte budget",
-            )
-        # Drop the weakest peak; ties resolve to the lower m/z so the result is
-        # deterministic.
-        weakest = min(range(len(cleaned)), key=lambda i: (cleaned[i][1], -cleaned[i][0]))
-        cleaned.pop(weakest)
-        dropped += 1
+    mz_decimals = _decimals_for(cleaned)
+    width = _line_width(mz_decimals)
+    line_bytes = [
+        len(_peak_line(mz, intensity, width=width, mz_decimals=mz_decimals))
+        for mz, intensity in cleaned
+    ]
+    total = sum(line_bytes) + _SEPARATOR_BYTES * (len(cleaned) - 1)
+    if total <= budget_bytes:
+        return cleaned, 0
+    if len(cleaned) == 1:
+        raise MspError(
+            "PEAK_BUDGET",
+            f"a single peak already exceeds the {budget_bytes}-byte budget",
+        )
+
+    # Weakest first; on an intensity tie the **higher** m/z goes first, because the
+    # key is minimised and `-mz` therefore selects the larger m/z. The key is kept
+    # byte-for-byte as it was: it decides which peaks NIST sees, so it must not
+    # drift between versions.
+    order = sorted(range(len(cleaned)), key=lambda i: (cleaned[i][1], -cleaned[i][0]))
+    dropped_indices: set[int] = set()
+    projected = total
+    for index in order[:-1]:
+        projected -= line_bytes[index] + _SEPARATOR_BYTES
+        dropped_indices.add(index)
+        if projected <= budget_bytes:
+            break
+
+    kept = [pair for index, pair in enumerate(cleaned) if index not in dropped_indices]
+
+    # `projected` is an upper bound, so this normally does nothing; it is the guard
+    # that keeps the promise "never emit a query NIST would silently trim" true even
+    # if the renderer and the measurement above ever drift apart.
+    while len(kept) > 1 and len(_rendered_peak_bytes(kept)) > budget_bytes:
+        weakest = min(range(len(kept)), key=lambda i: (kept[i][1], -kept[i][0]))
+        kept.pop(weakest)
+
+    if len(kept) == 1 and len(_rendered_peak_bytes(kept)) > budget_bytes:
+        raise MspError(
+            "PEAK_BUDGET",
+            f"a single peak already exceeds the {budget_bytes}-byte budget",
+        )
+
+    return kept, len(cleaned) - len(kept)
+
+
+def _rendered_peak_bytes(peaks: Sequence[tuple[float, float]]) -> bytes:
+    """The peak block as the writer would emit it, at this list's own precision."""
+
+    return _format_peak_line(peaks, _decimals_for(peaks)).encode("ascii", "replace")
+
 
 
 def _decimals_for(peaks: Sequence[tuple[float, float]]) -> int:

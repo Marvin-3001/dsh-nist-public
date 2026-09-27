@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pathlib
 import sys
+import time
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "python"))
@@ -121,6 +122,43 @@ class WriterShapeTests(unittest.TestCase):
         kept = [intensity for _, intensity in parsed[0]["peaks"]]
         self.assertIn(5000.0, kept)
         self.assertNotIn(1.0, kept)
+
+    def test_a_large_peak_list_is_trimmed_promptly_and_fits_the_budget(self):
+        # Regression guard for the O(n*K) trimmer, which dropped one peak per full
+        # re-render: this case needs ~19,000 drops, took minutes, and pushed the
+        # worker past its request deadline on a realistic high-resolution spectrum.
+        peaks = [(100.0 + i * 0.0001, float(i + 1)) for i in range(20_000)]
+        started = time.perf_counter()
+        kept, dropped = msp._normalize_peaks(peaks, budget_bytes=20_000)
+        elapsed = time.perf_counter() - started
+        self.assertGreater(dropped, 0)
+        self.assertEqual(dropped, 20_000 - len(kept))
+        self.assertLessEqual(len(msp._rendered_peak_bytes(kept)), 20_000)
+        self.assertLess(elapsed, 15.0, f"trimming 20,000 peaks took {elapsed:.1f}s")
+
+    def test_trimming_is_deterministic(self):
+        peaks = [(100.0 + i * 0.0001, float((i * 7919) % 5000 + 1)) for i in range(4000)]
+        first, first_dropped = msp._normalize_peaks(peaks, budget_bytes=50_000)
+        second, second_dropped = msp._normalize_peaks(peaks, budget_bytes=50_000)
+        self.assertEqual(first, second)
+        self.assertEqual(first_dropped, second_dropped)
+
+    def test_a_single_peak_over_budget_is_rejected(self):
+        with self.assertRaises(msp.MspError) as caught:
+            msp.build_record(name="x", peaks=[(50.0, 1000.0)], peak_budget_bytes=5)
+        self.assertEqual(caught.exception.code, "PEAK_BUDGET")
+
+    def test_intensity_ties_drop_the_higher_mz_first(self):
+        # On an intensity tie the higher m/z goes first: the drop key is minimised
+        # and `-mz` therefore selects the larger m/z. This is measured behaviour,
+        # and it is what the comment above the drop loop used to state backwards.
+        survivors = [(100.0, 5.0), (300.0, 9.0)]
+        budget = len(msp._format_peak_line(survivors, 0).encode("ascii"))
+        kept, dropped = msp._normalize_peaks(
+            [(100.0, 5.0), (200.0, 5.0), (300.0, 9.0)], budget_bytes=budget
+        )
+        self.assertEqual(dropped, 1)
+        self.assertEqual(kept, survivors, "the tied peak at the higher m/z is the one dropped")
 
     def test_multi_record_file_parses_back_to_the_same_count(self):
         records = [
