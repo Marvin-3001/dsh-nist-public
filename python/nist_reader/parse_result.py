@@ -117,6 +117,19 @@ class SearchResult:
     def hit_count(self) -> int:
         return len(self.hits)
 
+    @property
+    def hits_may_be_lost(self) -> bool:
+        """The file held lines we did not understand and no hit we did.
+
+        This is the third outcome, distinct from "searched and found nothing" and from
+        "not a result file at all": the search ran, the hit lines were written in a
+        shape this parser does not know, and reporting that as *no hits* would invent a
+        negative finding out of a parsing failure. A caller that sees this must say so
+        rather than pass the emptiness on as a result.
+        """
+
+        return bool(self.unparsed) and not self.hits and not self.no_hits
+
 
 def _parse_hit(rank: int, body: str) -> Hit:
     """Parse one hit line body (everything after ``Hit n :``)."""

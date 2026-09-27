@@ -82,8 +82,9 @@ def render_report(
     lines.append("")
     lines.append("| 项 | 值 |")
     lines.append("|---|---|")
-    for key in ("source", "spectrumType", "retentionTimeMin", "mode", "msLevel", "msLevels",
-                "precursorMz", "peakCount", "basePeakMz", "basePeakIntensity"):
+    for key in ("source", "spectrumType", "requestedRetentionTimeMin", "retentionTimeMin",
+                "mode", "msLevel", "msLevels", "precursorMz", "peakCount",
+                "basePeakMz", "basePeakIntensity"):
         if key in query:
             lines.append(f"| {key} | {_format_value(query[key])} |")
     lines.append("")
@@ -118,14 +119,26 @@ def render_report(
                 )
             )
     else:
-        lines.append("**无命中。**")
-        if result.recognized:
+        if result.hits_may_be_lost:
+            # Do not claim "no hits": the search may well have found some, in a shape
+            # this parser does not understand. Saying "无命中" here would turn a parsing
+            # gap into a scientific conclusion.
+            lines.append(f"**结果文件里有 {len(result.unparsed)} 行未被理解，命中可能丢失。**")
             lines.append("")
             lines.append(
-                "NIST 检索本身完成了，但库中没有达到阈值的候选。常见原因："
-                "查询谱与目标库谱型不符（例如用 EI 谱检索 Tandem 库）、"
-                "母离子或极性设置不匹配、或该化合物确实不在所选库中。"
+                "检索确实运行了，但命中的写法不是本工具认识的格式，因此**不能**据此判断"
+                "「库中没有该化合物」。请打开第 4 节里的 `resultCopy`（NIST 原始输出）人工核对；"
+                "若确认是格式变化，请把该文件留作回归样本。"
             )
+        else:
+            lines.append("**无命中。**")
+            if result.recognized:
+                lines.append("")
+                lines.append(
+                    "NIST 检索本身完成了，但库中没有达到阈值的候选。常见原因："
+                    "查询谱与目标库谱型不符（例如用 EI 谱检索 Tandem 库）、"
+                    "母离子或极性设置不匹配、或该化合物确实不在所选库中。"
+                )
     lines.append("")
     if result.library_factor is not None:
         lines.append(f"Compound in Library Factor = {_format_value(result.library_factor)}")
@@ -192,6 +205,10 @@ def summarize(result: SearchResult, top_n: int) -> dict[str, Any]:
         "hitCount": result.hit_count,
         "noHits": result.no_hits,
         "recognized": result.recognized,
+        # A parsing failure must reach the caller, not just the report on disk: without
+        # these the tool layer can only see hitCount == 0 and would call it "no hits".
+        "unparsedLines": len(result.unparsed),
+        "hitsMayBeLost": result.hits_may_be_lost,
         "libraryFactor": result.library_factor,
         "queryName": result.query_name,
         "topHits": [

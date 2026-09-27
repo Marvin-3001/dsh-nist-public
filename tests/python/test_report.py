@@ -1,0 +1,110 @@
+"""Report-rendering tests.
+
+``render_report`` had no test at all before this file, although it is where a run's
+conclusions become readable prose — including the difference between "the library had
+nothing" and "we could not read what the library said". A report that blurs those two
+turns a parsing failure into a scientific finding, so both directions are pinned here.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "python"))
+
+from nist_reader import parse_result, report  # noqa: E402
+
+#: A result file whose hit lines are written in a shape this parser does not know.
+UNREADABLE_HITS = (
+    "Unknown: sample-01\n"
+    "1: <<Alpha-example>> <<C4H3ClN2O2>> MF 800 RMF 850 Prob 55.50\n"
+)
+
+#: A genuine negative result.
+NO_HITS = "Unknown: sample-01        *No Hits found*\n"
+
+
+def render(text: str, **overrides) -> str:
+    kwargs: dict = {
+        "run_id": "r-test",
+        "result": parse_result.parse_result(text),
+        "query": {"source": "x.msp", "spectrumType": "ei"},
+        "snapshot": {},
+        "paths": {"resultCopy": "logs/r-test.SRCRESLT.txt"},
+        "top_n": 5,
+    }
+    kwargs.update(overrides)
+    return report.render_report(**kwargs)
+
+
+class HitlessReportTests(unittest.TestCase):
+    def test_a_real_no_hits_result_says_no_hits(self):
+        text = render(NO_HITS)
+        self.assertIn("**无命中。**", text)
+        self.assertIn("库中没有达到阈值的候选", text)
+
+    def test_unreadable_hit_lines_do_not_claim_no_hits(self):
+        text = render(UNREADABLE_HITS)
+        self.assertNotIn(
+            "**无命中。**", text,
+            "a parsing gap must not be presented as a negative finding",
+        )
+        self.assertNotIn("库中没有达到阈值的候选", text)
+        self.assertIn("未被理解", text)
+        self.assertIn("命中可能丢失", text)
+        # The reader needs somewhere to go: the archived raw output.
+        self.assertIn("resultCopy", text)
+
+
+class SelectionFieldTests(unittest.TestCase):
+    def test_both_the_requested_and_the_used_retention_time_are_shown(self):
+        # In apex/window mode the used time is the apex scan's, so a report that showed
+        # only one of the two could not be reproduced from the text alone.
+        text = render(
+            NO_HITS,
+            query={
+                "source": "x.mzML",
+                "spectrumType": "msms",
+                "requestedRetentionTimeMin": 0.1984,
+                "retentionTimeMin": 0.2320,
+                "msLevel": 2,
+                "msLevels": [2],
+            },
+        )
+        self.assertIn("| requestedRetentionTimeMin | 0.1984 |", text)
+        self.assertIn("| retentionTimeMin | 0.232 |", text)
+        self.assertIn("| msLevels | [2] |", text)
+
+    def test_an_unknown_value_renders_as_a_dash(self):
+        text = render(NO_HITS, query={"source": "x.csv", "msLevel": None, "msLevels": []})
+        self.assertIn("| msLevel | — |", text)
+        self.assertIn("| msLevels | — |", text)
+
+
+class SummaryTests(unittest.TestCase):
+    def test_the_summary_carries_the_parsing_state(self):
+        summary = report.summarize(parse_result.parse_result(UNREADABLE_HITS), top_n=5)
+        self.assertEqual(summary["unparsedLines"], 1)
+        self.assertTrue(summary["hitsMayBeLost"])
+        self.assertEqual(summary["hitCount"], 0)
+
+    def test_a_clean_result_is_not_flagged(self):
+        summary = report.summarize(parse_result.parse_result(NO_HITS), top_n=5)
+        self.assertEqual(summary["unparsedLines"], 0)
+        self.assertFalse(summary["hitsMayBeLost"])
+
+    def test_every_snapshot_key_reaches_the_report(self):
+        # Section 3 renders whatever the snapshot holds, which is what makes adding a
+        # parameter to the snapshot sufficient for it to appear in the report.
+        # Non-integral values keep this about the key path rather than about the
+        # formatter's treatment of whole floats.
+        snapshot = {"minRelativePercent": 1.5, "windowMin": 0.05, "merge": "sum"}
+        text = render(NO_HITS, snapshot=snapshot)
+        for key, value in snapshot.items():
+            self.assertIn(f"| {key} | {value} |", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

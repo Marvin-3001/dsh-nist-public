@@ -150,6 +150,35 @@ class SyntheticEdgeCaseTests(unittest.TestCase):
         self.assertFalse(result.no_hits)
         self.assertEqual(result.unparsed, ["this is not a result file at all"])
 
+    def test_a_format_change_is_not_reported_as_no_hits(self):
+        # The verdict line survives a format change; the hit lines do not. Calling that
+        # "no hits" would invent a negative finding out of a parsing gap, which is the
+        # third outcome `hits_may_be_lost` exists to separate.
+        result = parse_result.parse_result(
+            "Unknown: sample-01\n"
+            "1: <<Alpha-example>> <<C4H3ClN2O2>> MF 800 RMF 850 Prob 55.50\n"
+            "2: <<Beta-example>> <<C5H4N2O2>> MF 800 RMF 700 Prob 40.00\n"
+        )
+        self.assertTrue(result.recognized)
+        self.assertFalse(result.no_hits)
+        self.assertEqual(result.hit_count, 0)
+        self.assertEqual(len(result.unparsed), 2)
+        self.assertTrue(result.hits_may_be_lost)
+
+    def test_a_real_search_with_no_hits_is_not_flagged_as_lost(self):
+        for path in (NO_HITS, NO_HITS_WITH_FACTOR):
+            with self.subTest(fixture=path.name):
+                result = load(path)
+                self.assertTrue(result.no_hits)
+                self.assertFalse(
+                    result.hits_may_be_lost,
+                    "a genuine 'No Hits found' is a result, not a parsing failure",
+                )
+
+    def test_parsed_hits_are_never_flagged_as_lost(self):
+        result = load(TEN_HITS)
+        self.assertFalse(result.hits_may_be_lost)
+
     def test_an_empty_file_is_not_recognized(self):
         result = parse_result.parse_result("")
         self.assertFalse(result.recognized)

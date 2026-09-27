@@ -92,3 +92,78 @@ class PrepareQueryPolicyTests(unittest.TestCase):
             any("no ms level" in warning for warning in prepared["warnings"]),
             f"the unknown level must be warned about, got {prepared['warnings']}",
         )
+
+
+class SnapshotReproducibilityTests(unittest.TestCase):
+    """The snapshot is what makes a report explainable, so it must record the settings."""
+
+    def setUp(self):
+        if REAL_MZML is None or not REAL_MZML.exists() or not _pymzml_available():
+            self.skipTest("no real mzML fixture available (set DSH_NIST_REAL_DATA)")
+
+    def _prepare(self, **overrides):
+        with tempfile.TemporaryDirectory() as scratch:
+            args = {
+                "source": str(REAL_MZML),
+                "spectrumType": "msms",
+                "retentionTimeMin": REAL_RT,
+                "msLevel": 2,
+                "precursorMz": 144.9825,
+                "topN": 2,
+                "scratchDir": scratch,
+            }
+            args.update(overrides)
+            return ops.op_prepare_query(args)
+
+    def test_every_selection_and_filter_parameter_is_recorded(self):
+        # `nearest` keeps the case independent of whether a window happens to hold an MS2
+        # scan: what is under test is that the parameters are *recorded*, not the mode.
+        prepared = self._prepare(
+            mode="nearest", windowMin=0.03, merge="mean", mergeTolerance=0.02,
+            mzMin=60.0, mzMax=200.0, minIntensity=100.0, minRelativePercent=2.5,
+            peakBudgetBytes=20000, name="explicit-name",
+        )
+        snapshot = prepared["snapshot"]
+        expected = {
+            "mode": "nearest", "windowMin": 0.03, "merge": "mean", "mergeTolerance": 0.02,
+            "mzMin": 60.0, "mzMax": 200.0, "minIntensity": 100.0, "minRelativePercent": 2.5,
+            "peakBudgetBytes": 20000, "name": "explicit-name", "msLevel": 2,
+        }
+        for key, value in expected.items():
+            with self.subTest(key=key):
+                self.assertEqual(snapshot.get(key), value, f"{key} must be recorded")
+
+    def test_defaults_are_recorded_as_the_values_that_were_applied(self):
+        snapshot = self._prepare()["snapshot"]
+        self.assertEqual(snapshot["windowMin"], 0.05)
+        self.assertEqual(snapshot["merge"], "sum")
+        self.assertEqual(snapshot["mergeTolerance"], 0.01)
+        self.assertIsNone(snapshot["mzMin"])
+        self.assertIsNone(snapshot["minRelativePercent"])
+        self.assertEqual(snapshot["peakBudgetBytes"], 140_000)
+
+    def test_runs_differing_only_in_a_parameter_get_different_snapshots(self):
+        # The regression this guards: a window/merge parameter that does not change the
+        # outcome for one input must still be visible, or the report cannot be reproduced.
+        base = self._prepare()
+        other = self._prepare(windowMin=0.99, merge="mean", mergeTolerance=0.50)
+        self.assertNotEqual(
+            base["snapshot"], other["snapshot"],
+            "two runs with different parameters must not share a snapshot",
+        )
+
+    def test_the_requested_retention_time_is_kept_apart_from_the_used_one(self):
+        prepared = self._prepare(mode="apex", retentionTimeMin=REAL_RT)
+        snapshot = prepared["snapshot"]
+        self.assertEqual(snapshot["requestedRetentionTimeMin"], REAL_RT)
+        self.assertIsNotNone(snapshot["retentionTimeMin"])
+        self.assertEqual(prepared["query"]["requestedRetentionTimeMin"], REAL_RT)
+
+    def test_the_used_time_is_the_scan_inside_the_requested_window(self):
+        # In apex mode the used scan need not be the requested one, which is why both
+        # values have to be recorded; this pins the relationship between them.
+        requested = REAL_RT - 0.02
+        prepared = self._prepare(mode="apex", retentionTimeMin=requested, windowMin=0.05)
+        snapshot = prepared["snapshot"]
+        self.assertAlmostEqual(snapshot["requestedRetentionTimeMin"], requested, places=6)
+        self.assertLessEqual(abs(snapshot["retentionTimeMin"] - requested), 0.05)

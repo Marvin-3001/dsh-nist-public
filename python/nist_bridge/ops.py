@@ -149,19 +149,35 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
     run_id = args.get("runId") or new_run_id()
     layout = _run_layout(scratch_dir, run_id)
 
+    # Resolve every selection and filtering parameter ONCE, into the values that will
+    # actually be used. They are then both applied and recorded, so the snapshot cannot
+    # drift from the run it describes — which is the whole point of the snapshot
+    # (README: "没有这一节，同样的结果无法解释也无法复现"). Defaults live here only.
+    mode = args.get("mode", "nearest")
+    requested_retention_time = _optional(args, "retentionTimeMin", (int, float))
+    window_min = float(args.get("windowMin", 0.05))
+    ms_level = _optional(args, "msLevel", int)
+    mz_min = _optional(args, "mzMin", (int, float))
+    mz_max = _optional(args, "mzMax", (int, float))
+    min_intensity = _optional(args, "minIntensity", (int, float))
+    min_relative_percent = _optional(args, "minRelativePercent", (int, float))
+    merge = args.get("merge", "sum")
+    merge_tolerance = float(args.get("mergeTolerance", 0.01))
+    peak_budget_bytes = int(args.get("peakBudgetBytes", msp_module.DEFAULT_PEAK_BUDGET_BYTES))
+
     try:
         selected = spectrum_module.select_spectrum(
             source,
-            mode=args.get("mode", "nearest"),
-            retention_time_min=_optional(args, "retentionTimeMin", (int, float)),
-            window_min=float(args.get("windowMin", 0.05)),
-            ms_level=_optional(args, "msLevel", int),
-            mz_min=_optional(args, "mzMin", (int, float)),
-            mz_max=_optional(args, "mzMax", (int, float)),
-            min_intensity=_optional(args, "minIntensity", (int, float)),
-            min_relative_percent=_optional(args, "minRelativePercent", (int, float)),
-            merge=args.get("merge", "sum"),
-            merge_tolerance=float(args.get("mergeTolerance", 0.01)),
+            mode=mode,
+            retention_time_min=requested_retention_time,
+            window_min=window_min,
+            ms_level=ms_level,
+            mz_min=mz_min,
+            mz_max=mz_max,
+            min_intensity=min_intensity,
+            min_relative_percent=min_relative_percent,
+            merge=merge,
+            merge_tolerance=merge_tolerance,
         )
     except spectrum_module.SpectrumError as error:
         raise OpError(error.code, error.message) from error
@@ -185,7 +201,7 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
                 "MS_LEVEL_NOT_MS2",
                 f"an MS/MS search needs an MS2 (or higher) scan, but the selection is "
                 f"MS{selected.ms_level} (sourceKind={source_kind}, "
-                f"mode={args.get('mode', 'nearest')}, "
+                f"mode={mode}, "
                 f"retentionTimeMin={selected.retention_time_min}). Pass msLevel=2, or select the "
                 "retention time of a product-ion scan.",
             )
@@ -223,7 +239,7 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
             formula=args.get("formula"),
             mw=_optional(args, "mw", (int, float)),
             cas=args.get("cas"),
-            peak_budget_bytes=int(args.get("peakBudgetBytes", msp_module.DEFAULT_PEAK_BUDGET_BYTES)),
+            peak_budget_bytes=peak_budget_bytes,
         )
     except msp_module.MspError as error:
         raise OpError(error.code, error.message) from error
@@ -231,7 +247,7 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
     if facts["peaksDroppedForBudget"]:
         warnings.append(
             f"{facts['peaksDroppedForBudget']} of the weakest peaks were dropped to fit NIST's "
-            f"{args.get('peakBudgetBytes', msp_module.DEFAULT_PEAK_BUDGET_BYTES)}-byte spectrum budget"
+            f"{peak_budget_bytes}-byte spectrum budget"
         )
 
     layout["queries"].parent.mkdir(parents=True, exist_ok=True)
@@ -243,13 +259,29 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
         "spectrumType": spectrum_type,
         "source": str(source),
         "sourceKind": source_kind,
-        "mode": args.get("mode", "nearest"),
+        # Selection: what was asked for, and what was actually used. `retentionTimeMin`
+        # keeps its name (the used scan's time) and `requestedRetentionTimeMin` is added so
+        # an apex/window run can be reproduced from the report alone.
+        "mode": mode,
+        "requestedRetentionTimeMin": requested_retention_time,
         "retentionTimeMin": selected.retention_time_min,
         "msLevel": selected.ms_level,
         "msLevels": selected.ms_levels,
+        "windowMin": window_min,
+        "merge": merge,
+        "mergeTolerance": merge_tolerance,
+        # Filters, recorded as the values that were applied rather than only the ones the
+        # caller happened to pass: two runs differing in one of these must not produce the
+        # same snapshot.
+        "mzMin": mz_min,
+        "mzMax": mz_max,
+        "minIntensity": min_intensity,
+        "minRelativePercent": min_relative_percent,
         "precursorMz": precursor,
         "precursorSource": precursor_source,
         "polarity": selected.polarity,
+        "name": name,
+        "peakBudgetBytes": peak_budget_bytes,
         "peakCount": facts["peakCount"],
         "peaksDroppedForBudget": facts["peaksDroppedForBudget"],
         "mzDecimals": facts["mzDecimals"],
@@ -269,8 +301,9 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
         "query": {
             "source": str(source),
             "spectrumType": spectrum_type,
+            "requestedRetentionTimeMin": requested_retention_time,
             "retentionTimeMin": selected.retention_time_min,
-            "mode": args.get("mode", "nearest"),
+            "mode": mode,
             "msLevel": selected.ms_level,
             "msLevels": selected.ms_levels,
             "precursorMz": precursor,
