@@ -689,6 +689,86 @@ test('a failed finalize keeps the raw result instead of deleting the only copy',
   }
 })
 
+test('a search cancelled before it starts launches nothing', async () => {
+  const runtime = makeRuntime()
+  try {
+    const query = join(runtime.root, 'q.msp')
+    writeFileSync(query, 'Name: x\r\n')
+    const controller = new AbortController()
+    controller.abort()
+    let spawned = false
+    const started = Date.now()
+
+    await assert.rejects(
+      () => runSearch({
+        programPath: runtime.programPath,
+        workDir: runtime.programDir,
+        queryPath: query,
+        specPath: join(runtime.programDir, 'spec.fil'),
+        searchTimeoutS: 30,          // must not be waited out
+        signal: controller.signal,
+        spawn: () => {
+          spawned = true
+          return { pid: 3, terminate: () => {}, waitForExit: async () => {} }
+        },
+        wait: async () => {},
+      }),
+      (error) => {
+        assert.equal(error.code, 'ABORTED')
+        // A process that never started must not be described as "stopped".
+        assert.match(error.message, /no NIST instance was launched/)
+        return true
+      },
+    )
+    assert.equal(spawned, false, 'a cancelled search must not launch NIST')
+    assert.ok(Date.now() - started < 1000, 'cancellation must not wait for the search timeout')
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('a search cancelled while waiting stops the instance and stops holding the slot', async () => {
+  const runtime = makeRuntime()
+  try {
+    const query = join(runtime.root, 'q.msp')
+    writeFileSync(query, 'Name: x\r\n')
+    const controller = new AbortController()
+    let terminated = false
+    let waited = false
+    let calls = 0
+
+    await assert.rejects(
+      () => runSearch({
+        programPath: runtime.programPath,
+        workDir: runtime.programDir,
+        queryPath: query,
+        specPath: join(runtime.programDir, 'spec.fil'),
+        searchTimeoutS: 30,          // the abort must cut this short
+        signal: controller.signal,
+        spawn: () => ({
+          pid: 4,
+          terminate: () => { terminated = true },
+          waitForExit: async () => { waited = true },
+        }),
+        // NIST never signals in this stub; the caller cancels on the third poll.
+        wait: async () => {
+          calls += 1
+          if (calls === 3) controller.abort()
+        },
+      }),
+      (error) => {
+        assert.equal(error.code, 'ABORTED')
+        assert.match(error.message, /has been stopped/)
+        return true
+      },
+    )
+    assert.equal(terminated, true, 'the instance must be stopped when the call is cancelled')
+    assert.equal(waited, true, 'and its exit awaited before the slot is released')
+  } finally {
+    runtime.cleanup()
+  }
+})
+
 test('a passing preflight with warnings carries them into the report snapshot', async () => {
   const runtime = makeRuntime()
   try {
