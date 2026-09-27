@@ -315,6 +315,78 @@ class RealMzmlTests(unittest.TestCase):
         self.assertGreater(window.peak_count, 0)
         self.assertTrue(any("merged" in warning for warning in window.warnings))
 
+    def _a_window_spanning_levels(self) -> tuple[float, list[int]] | None:
+        """Find a retention time whose window holds more than one ms level.
+
+        Discovered from the index rather than hard-coded: the point of the test is the
+        refusal, and it must not depend on one particular data set happening to be
+        data-dependent acquisition.
+        """
+
+        index, reader = spec.build_scan_index(REAL_MZML)
+        try:
+            times = list(index.emission_times)
+            levels = list(index.ms_levels)
+            for position, time in enumerate(times):
+                if time != time:  # NaN
+                    continue
+                span = {
+                    levels[other]
+                    for other, other_time in enumerate(times)
+                    if other_time == other_time and abs(other_time - time) <= 0.05
+                }
+                if len(span) > 1:
+                    return time, sorted(span)
+        finally:
+            reader.close()
+        return None
+
+    def test_a_window_spanning_ms_levels_is_refused(self):
+        found = self._a_window_spanning_levels()
+        if found is None:
+            self.skipTest("this fixture has no window spanning more than one ms level")
+        retention, span = found
+
+        with self.assertRaises(spec.SpectrumError) as caught:
+            spec.select_spectrum(
+                REAL_MZML, mode="window", retention_time_min=retention, window_min=0.05,
+            )
+        self.assertEqual(caught.exception.code, "MIXED_MS_LEVEL_WINDOW")
+        # The message must name the levels that were found and say how to proceed, or the
+        # caller is left with a refusal and no next step.
+        self.assertIn(str(span), caught.exception.message)
+        self.assertIn("msLevel", caught.exception.message)
+
+    def test_pinning_one_level_makes_the_same_window_usable(self):
+        found = self._a_window_spanning_levels()
+        if found is None:
+            self.skipTest("this fixture has no window spanning more than one ms level")
+        retention, span = found
+        pinned = max(span)
+
+        selected = spec.select_spectrum(
+            REAL_MZML, mode="window", retention_time_min=retention, window_min=0.05, ms_level=pinned,
+        )
+        self.assertEqual(selected.ms_level, pinned)
+        self.assertEqual(selected.ms_levels, [pinned])
+        self.assertGreater(selected.peak_count, 0)
+
+    def test_a_window_reports_every_level_it_merged(self):
+        selected = spec.select_spectrum(
+            REAL_MZML, mode="window", retention_time_min=REAL_RT, window_min=0.05, ms_level=1,
+        )
+        self.assertEqual(selected.ms_level, 1)
+        self.assertEqual(selected.ms_levels, [1])
+
+    def test_a_peak_csv_reports_an_unknown_ms_level(self):
+        if REAL_CSV is None or not REAL_CSV.exists():
+            self.skipTest(f"peak CSV missing: {REAL_CSV}")
+        selected = spec.select_spectrum(REAL_CSV)
+        # A CSV holds no level anywhere, so reporting one would assert a number that was
+        # never measured. "Unknown" is the honest answer, and the report renders it "—".
+        self.assertIsNone(selected.ms_level)
+        self.assertEqual(selected.ms_levels, [])
+
     def test_a_retention_time_beyond_the_run_warns_instead_of_silence(self):
         # The in-run case must not warn: a false "closest scan is far away" warning on
         # every normal call would train the reader to ignore the warning entirely.

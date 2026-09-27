@@ -40,7 +40,13 @@ class Spectrum:
 
     mz: list[float]
     intensity: list[float]
-    ms_level: int = 1
+    #: The scan's ms level, or ``None`` when the input cannot say. A peak CSV holds one
+    #: spectrum with no level recorded anywhere, so claiming "1" would assert a number
+    #: that was never measured; the report renders ``None`` as "—" instead.
+    ms_level: int | None = None
+    #: Every ms level that contributed peaks, ascending. For a merged window this is
+    #: what tells the reader which scans were averaged; empty when the level is unknown.
+    ms_levels: list[int] = field(default_factory=list)
     retention_time_min: float | None = None
     precursor_mz: float | None = None
     #: Where `precursor_mz` came from: "file" when the mzML recorded it, "argument"
@@ -639,6 +645,20 @@ def select_spectrum(
                     wanted[i] for i, time in enumerate(restricted_times)
                     if abs(time - retention_time_min) <= window_min
                 ]
+                # Averaging a window is only meaningful over consecutive scans of the
+                # same species. Merging different ms levels would build a spectrum that
+                # was never acquired — a chimera of precursor and product ions — and a
+                # library search on it can return a confident, meaningless hit. Refuse,
+                # and name the levels so the caller can pass msLevel.
+                window_levels = sorted({index.ms_levels[i] for i in chosen})
+                if len(window_levels) > 1:
+                    raise SpectrumError(
+                        "MIXED_MS_LEVEL_WINDOW",
+                        f"the {window_min} min window around {retention_time_min} min spans MS "
+                        f"levels {window_levels}; merging them would build a spectrum that was "
+                        "never acquired. Pass msLevel to pick one (e.g. msLevel=2 for "
+                        "product-ion scans), or narrow windowMin.",
+                    )
 
         distance = abs(restricted_times[local] - retention_time_min)
         warnings: list[str] = []
@@ -656,23 +676,25 @@ def select_spectrum(
         if mode == "window":
             peak_lists = []
             precursor: float | None = None
-            level = 1
             for global_index in chosen:
                 spectrum = _spectrum_at(reader, global_index, index.spectrum_ids)
                 peaks_mz, peaks_intensity = _read_peaks(spectrum)
                 peak_lists.append((peaks_mz, peaks_intensity))
                 if precursor is None and index.precursor_mz[global_index] is not None:
                     precursor = index.precursor_mz[global_index]
-                level = index.ms_levels[global_index]
             mz, intensity = merge_peaks(peak_lists, merge_tolerance, merge)
             used_rt = restricted_times[local]
             scans_used = len(chosen)
+            # The refusal above guarantees every chosen scan shares this level.
+            used_levels = window_levels
+            level = window_levels[0]
         else:
             global_index = chosen[0]
             spectrum = _spectrum_at(reader, global_index, index.spectrum_ids)
             mz, intensity = _read_peaks(spectrum)
             precursor = index.precursor_mz[global_index]
             level = index.ms_levels[global_index]
+            used_levels = [level]
             used_rt = times[global_index]
             scans_used = 1
 
@@ -699,6 +721,7 @@ def select_spectrum(
             mz=mz,
             intensity=intensity,
             ms_level=level,
+            ms_levels=used_levels,
             retention_time_min=used_rt,
             precursor_mz=precursor,
             precursor_source="file" if precursor is not None else None,

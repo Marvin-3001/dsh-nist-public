@@ -136,6 +136,10 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
     if not source.exists():
         raise OpError("SOURCE_MISSING", f"'{source}' does not exist")
 
+    # Read once: `detect_kind` inspects the file head, and the snapshot needs the same
+    # answer the level guard below reasons about.
+    source_kind = spectrum_module.detect_kind(source)
+
     scratch_dir = _path(args, "scratchDir")
     spectrum_type = _require(args, "spectrumType", str)
     if spectrum_type not in {"ei", "msms"}:
@@ -163,6 +167,28 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
         raise OpError(error.code, error.message) from error
 
     warnings = list(selected.warnings)
+
+    # A Tandem match is a match against product-ion spectra, so an MS1 selection cannot be
+    # the query: it carries no fragmentation, and a search on it returns confident nonsense
+    # (measured: an MS1 scan submitted with an explicit precursorMz came back as
+    # `Match 0 / Prob 50%`, with no warning). Refuse, and say how to fix it. A peak CSV
+    # records no level at all — that cannot be verified, so it warns instead of failing
+    # (AGENTS.md §2: 无法验证报 WARN，违反不变量才报 FAIL).
+    if spectrum_type == "msms":
+        if selected.ms_level is None:
+            warnings.append(
+                "this input is a peak CSV, which records no ms level; a Tandem search assumes "
+                "the spectrum came from an MS2 scan and cannot verify it"
+            )
+        elif selected.ms_level < 2:
+            raise OpError(
+                "MS_LEVEL_NOT_MS2",
+                f"an MS/MS search needs an MS2 (or higher) scan, but the selection is "
+                f"MS{selected.ms_level} (sourceKind={source_kind}, "
+                f"mode={args.get('mode', 'nearest')}, "
+                f"retentionTimeMin={selected.retention_time_min}). Pass msLevel=2, or select the "
+                "retention time of a product-ion scan.",
+            )
 
     # A Tandem search needs a precursor. Reading it from the file is preferred; an
     # explicit argument overrides; a guess is never made. Which of the two supplied
@@ -216,10 +242,11 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
         "createdAt": _datetime.datetime.now().isoformat(timespec="seconds"),
         "spectrumType": spectrum_type,
         "source": str(source),
-        "sourceKind": spectrum_module.detect_kind(source),
+        "sourceKind": source_kind,
         "mode": args.get("mode", "nearest"),
         "retentionTimeMin": selected.retention_time_min,
         "msLevel": selected.ms_level,
+        "msLevels": selected.ms_levels,
         "precursorMz": precursor,
         "precursorSource": precursor_source,
         "polarity": selected.polarity,
@@ -245,6 +272,7 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
             "retentionTimeMin": selected.retention_time_min,
             "mode": args.get("mode", "nearest"),
             "msLevel": selected.ms_level,
+            "msLevels": selected.ms_levels,
             "precursorMz": precursor,
             "precursorSource": precursor_source,
             "polarity": selected.polarity,
@@ -258,12 +286,16 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _default_name(source: pathlib.Path, selected: spectrum_module.Spectrum) -> str:
-    """A traceable query name: file, retention time, scan-level."""
+    """A traceable query name: file, retention time, scan-level.
+
+    The level is ``?`` when the input cannot say (a peak CSV), rather than a number that
+    would look measured.
+    """
 
     parts = [source.stem or source.name]
     if selected.retention_time_min is not None and selected.retention_time_min == selected.retention_time_min:
         parts.append(f"RT{selected.retention_time_min:.4f}")
-    parts.append(f"MS{selected.ms_level}")
+    parts.append(f"MS{selected.ms_level}" if selected.ms_level is not None else "MS?")
     return " ".join(parts)
 
 

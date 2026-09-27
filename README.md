@@ -151,9 +151,9 @@ nist_hits    resultPath=C:/out/nist/logs/r20260101-120000.SRCRESLT.txt
 | `source` | 输入文件绝对路径：mzML，或 `mz,intensity` 两列的峰表 CSV。按**文件内容**识别格式，不看扩展名 |
 | `spectrumType` | `ei`（默认）或 `msms` |
 | `retentionTimeMin` | 保留时间（分钟）；mzML 必需，峰表 CSV 忽略 |
-| `mode` | `nearest`（默认，最近一张谱）、`apex`（窗口内最强的一张）、`window`（窗口内所有谱合并）；峰表 CSV 只支持 `nearest` |
+| `mode` | `nearest`（默认，最近一张谱）、`apex`（窗口内最强的一张）、`window`（窗口内所有谱合并）；峰表 CSV 只支持 `nearest`。**窗口跨越多个 MS 级数时会被拒绝**（见下） |
 | `windowMin` | `apex` / `window` 的窗口半宽，默认 0.05 分钟 |
-| `msLevel` | 限定 MS 级数，如 2 表示只找 MS2 谱 |
+| `msLevel` | 限定 MS 级数，如 2 表示只找 MS2 谱。`msms` 检索**必须**落到 MS2 及以上：选中的若是 MS1 谱，会以 `MS_LEVEL_NOT_MS2` 拒绝而不是提交 |
 | `precursorMz` | MS/MS 的母离子 m/z；覆盖文件里读到的值 |
 | `mzMin` / `mzMax` / `minIntensity` / `minRelativePercent` | 提交前的峰过滤；`minRelativePercent` 按基峰百分比裁掉弱峰（默认 0 = 不裁） |
 | `mergeTolerance` | `window` 合并时视为同一峰的 m/z 跨度，默认 0.01 Da |
@@ -165,6 +165,12 @@ nist_hits    resultPath=C:/out/nist/logs/r20260101-120000.SRCRESLT.txt
 
 - **MS/MS 必须有母离子**：优先从 mzML 的 precursor 列表读；读不到就**不猜**，直接报错要求显式传
   `precursorMz`。EI 谱不接受母离子，传了会被省略并给出一条警告。
+- **MS/MS 必须落在 MS2 及以上**：`msms` 检索若选中一张 MS1 谱，会以 `MS_LEVEL_NOT_MS2` 拒绝，并告诉你
+  传 `msLevel=2`。MS1 谱没有碎片，拿去查 Tandem 库会稳稳地返回到似是而非的命中，所以这里不"自动挑一张
+  MS2"也不提交——由你决定要看哪个级数。峰表 CSV 不含级数信息，这种情况下只给警告（**无法验证 ≠ 通过**）。
+- **`window` 不跨 MS 级数**：窗口里同时含 MS1 与 MS2 时以 `MIXED_MS_LEVEL_WINDOW` 拒绝，错误里点名实际
+  出现过的级数。把前体离子谱和产物离子谱相加会造出一张**从未被采集过**的谱。
+- 报告第 1 节同时给出 `msLevel`（选中的级数）与 `msLevels`（参与合并的全部级数）；峰表 CSV 两者都显示 `—`。
 - 想要的保留时间离最近一张谱超过 1 分钟时，会给出警告（通常意味着选错了 run 或时间点）。
 - 单张谱超过 `peakBudgetBytes`（默认约 140 KB）时，插件会按强度裁掉最弱的峰，并在报告里写明裁了多少。
   裁剪在**一次遍历**内决定（早先的逐峰试渲染版本要跑满 worker 的

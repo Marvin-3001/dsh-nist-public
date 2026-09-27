@@ -42,6 +42,9 @@ def write_hits_csv(result: SearchResult, path: pathlib.Path) -> pathlib.Path:
 def _format_value(value: Any) -> str:
     if value is None:
         return "—"
+    if isinstance(value, (list, tuple)) and not value:
+        # An empty collection means "nothing recorded", which reads better as "—" than "[]".
+        return "—"
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return str(value)
@@ -79,7 +82,7 @@ def render_report(
     lines.append("")
     lines.append("| 项 | 值 |")
     lines.append("|---|---|")
-    for key in ("source", "spectrumType", "retentionTimeMin", "mode", "msLevel",
+    for key in ("source", "spectrumType", "retentionTimeMin", "mode", "msLevel", "msLevels",
                 "precursorMz", "peakCount", "basePeakMz", "basePeakIntensity"):
         if key in query:
             lines.append(f"| {key} | {_format_value(query[key])} |")
