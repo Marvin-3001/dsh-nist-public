@@ -118,19 +118,29 @@ YAML 里写路径建议用正斜杠（`C:/NIST/mainlib`）或给含 `#`、空格
 | 键 | 必需 | 说明 |
 |---|---|---|
 | `programPath` | 是 | **运行副本**里的 `nistms.exe`。指向 `nistms$.exe` 会被直接拒绝：那只是个启动器 |
-| `workDir` | 是 | 运行副本目录（自动化的工作目录）；默认取 `programPath` 所在目录 |
+| `workDir` | 是 | 运行副本目录；**必须**与 `programPath` 所在目录相同（见下） |
 | `libraryDirs` | 是 | 要核对的库目录（本插件只读它们），每个应含 `LIBSIGN.MSD` |
 | `pythonPath` | 否 | 装了 `pymzML` 的解释器；默认用本仓库下的 `.venv` |
-| `spectrumType` | 否 | `ei` 或 `msms`，默认 `ei`；调用时可逐次覆盖 |
+| `spectrumType` | 否 | `ei` 或 `msms`，默认 `ei`；调用时可逐次覆盖。**必须与运行副本的档位一致**（`ei` 配 Mode=1/Type=1，`msms` 配 Mode=2/Type=6） |
 | `topN` | 否 | 报告显示多少条命中，默认 10；不得超过 NIST 的 `Hits to Print` |
 | `searchTimeoutS` | 否 | 等完成信号的时限，默认 300 秒 |
 | `graceMs` / `requestTimeoutMs` | 否 | 进程树终止宽限（默认 5000 ms）与单次 worker 请求上限（默认 900000 ms） |
-| `iniPath` | 否 | 副本的 `nistms.ini`；默认 `<workDir>/nistms.ini` |
+| `iniPath` | 否 | 副本的 `nistms.ini`；默认 `<workDir>/nistms.ini`。**必须位于 `workDir` 内**（见下） |
 | `outputDir` | 否 | 固定产物目录；默认写调用会话的工作区 |
 | `autoTuneIni` | 否 | 仅声明意图，**未实现**：插件永不修改 NIST 配置 |
 
 配置在装配时校验：`programPath` 不存在、`libraryDirs` 为空、`spectrumType` 取值非法都会**当场报错**，
 而不是等到第一次调用才失败。
+
+**两处位置必须是"自动化真正用的那个"，否则拒绝加载（装配期）也会在预检里报 FAIL：**
+
+- **`workDir` 必须与 `programPath` 所在目录相同。** 自动化从**程序目录**里读定位文件 `AUTOIMP.MSD`（这是
+  实测结论，不是手册写的），进程也以 `workDir` 为工作目录启动。指向别处 = 定位文件写进没人读的目录 →
+  检索徒劳等满 `searchTimeoutS` 再报超时；指向**真实安装目录**还会往里写文件，违反"不污染安装"。
+  > 注意：这**不是** NIST 手册里 `WorkDir32` 指的那个目录，别按手册设。
+- **`iniPath` 必须位于 `workDir` 内。** 预检读的是你交给它的那份档案；如果那不是运行副本自己的
+  `nistms.ini`，它就会用别的文件的档位回一句"runtime profile is EI"，而检索实际跑在另一个档位上——
+  结果是每一张谱都"无命中"且不报错。预检现在会点名"你校验的是 X、而自动化读的是 Y"。
 
 ## 使用
 

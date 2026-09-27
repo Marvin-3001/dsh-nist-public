@@ -131,6 +131,50 @@ test('composition fails when required configuration is missing', () => {
   }
 })
 
+test('composition rejects a workDir that is not the program directory', () => {
+  const runtime = makeRuntime()
+  try {
+    // The automation reads its locator from the program directory, so a workDir anywhere
+    // else writes it where nothing reads it and the search waits out its whole timeout —
+    // and pointed at the real installation it would write into a read-only tree.
+    assert.throws(
+      () => apply(makeContext().ctx, { ...makeConfig(runtime), workDir: runtime.root }),
+      /is not the directory programPath lives in/,
+    )
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('composition rejects an iniPath outside the runtime copy', () => {
+  const runtime = makeRuntime()
+  try {
+    // A profile validated from elsewhere is not the profile the search runs under.
+    assert.throws(
+      () => apply(makeContext().ctx, {
+        ...makeConfig(runtime),
+        iniPath: join(runtime.root, 'settings_EI.INI'),
+      }),
+      /is not inside workDir/,
+    )
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('composition accepts the default iniPath derived from workDir', () => {
+  const runtime = makeRuntime()
+  try {
+    // Omitting iniPath is the documented default and must stay valid.
+    const { ctx } = makeContext()
+    const config = makeConfig(runtime)
+    delete config.iniPath
+    apply(ctx, config)
+  } finally {
+    runtime.cleanup()
+  }
+})
+
 test('composition rejects the launcher executable by name, with the reason', () => {
   const runtime = makeRuntime()
   try {

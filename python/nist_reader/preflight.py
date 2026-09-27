@@ -21,6 +21,7 @@ configuration: an unusable environment is reported, not repaired.
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import subprocess
@@ -33,6 +34,11 @@ PROFILE_SIGNATURES: dict[str, dict[str, str]] = {
     "ei": {"Mode": "1", "Type": "1", "label": "EI"},
     "msms": {"Mode": "2", "Type": "6", "label": "Tandem"},
 }
+
+#: The INI the automation reads from the runtime copy. Named here rather than only in the
+#: Node layer, because the profile check has to say which file it read and which one NIST
+#: will actually open.
+DEFAULT_INI_NAME = "nistms.ini"
 
 #: Files the automation needs in the program directory. nistms.exe holds the
 #: automation implementation; nistms$.exe is a 40 KB launcher with none of these
@@ -176,6 +182,78 @@ def running_nist_processes() -> tuple[list[str] | None, str | None]:
     return ["nistms.exe"], None
 
 
+def _same_directory(left: pathlib.Path, right: pathlib.Path) -> bool:
+    """Whether two paths name the same directory, compared the way this OS does.
+
+    ``normcase`` lower-cases on Windows and leaves case alone elsewhere, which is exactly
+    the difference between the two platforms' path comparison. Symlinks are deliberately
+    not resolved: the runtime copy is an ordinary directory.
+    """
+
+    return os.path.normcase(str(left.resolve())) == os.path.normcase(str(right.resolve()))
+
+
+def check_workdir_location(
+    work_dir: pathlib.Path,
+    program_path: pathlib.Path,
+    report: PreflightReport,
+) -> None:
+    """The runtime directory must be the directory the program lives in.
+
+    The automation reads ``AUTOIMP.MSD`` from the **program directory** (measured, not
+    documented — see ``lib/runner.js`` rule 1), and the process is started with
+    ``cwd=work_dir``. A workDir anywhere else writes the locator where nothing reads it and
+    the search waits out its whole timeout; pointed at the real installation it would also
+    write into a directory this plugin must treat as read-only. Both failures are silent,
+    which is why this is a hard check.
+    """
+
+    program_dir = program_path.parent
+    if _same_directory(work_dir, program_dir):
+        report.add(
+            "workdir-location", CheckStatus.OK,
+            f"workDir is the program directory ('{program_dir}')",
+        )
+        return
+
+    report.add(
+        "workdir-location", CheckStatus.FAIL,
+        f"workDir is '{work_dir}', but the automation reads its locator from the program "
+        f"directory '{program_dir}'",
+        f"set workDir to '{program_dir}' (the runtime copy itself). This is NOT the directory "
+        "the NIST manual names for WorkDir32: pointing workDir there makes the locator land "
+        "where nothing reads it, and the search then times out with no error",
+    )
+
+
+def check_profile_source(
+    ini_path: pathlib.Path,
+    work_dir: pathlib.Path,
+    report: PreflightReport,
+) -> None:
+    """The validated profile must be the one the automation reads.
+
+    ``check_profile`` reads whichever file it is handed. If that file is not the runtime
+    copy's own INI, the report says "the runtime profile is EI" about a file NIST never
+    opens — and every search then returns "No Hits found" for every spectrum, including
+    references, with no error.
+    """
+
+    if _same_directory(ini_path.parent, work_dir):
+        report.add(
+            "profile-source", CheckStatus.OK,
+            f"the profile read is the runtime copy's own ('{ini_path}')",
+        )
+        return
+
+    report.add(
+        "profile-source", CheckStatus.FAIL,
+        f"the profile checked is '{ini_path}', but the automation reads '{work_dir / DEFAULT_INI_NAME}'",
+        f"point iniPath at '{work_dir / DEFAULT_INI_NAME}', or omit it: validating a file NIST "
+        "never reads reports a profile the search will not actually run under",
+    )
+
+
 def check_program(program_path: pathlib.Path, report: PreflightReport) -> None:
     """The program copy: present, complete, and not the installation directory."""
 
@@ -293,6 +371,9 @@ def check_profile(
     search_type = options.get("Type", "")
     report.profile["Mode"] = mode
     report.profile["Type"] = search_type
+    # Name the file the verdict came from: check_profile_source decides whether it is the
+    # file the automation reads, and a reader has to be able to see both.
+    report.profile["IniPath"] = str(ini_path)
 
     expected = PROFILE_SIGNATURES[spectrum_type]
     label = expected["label"]
@@ -313,7 +394,10 @@ def check_profile(
             "profiles returns 'No Hits found' for every spectrum, including references",
         )
     else:
-        report.add("profile", CheckStatus.OK, f"runtime profile is {label} (Mode={mode}/Type={search_type})")
+        report.add(
+            "profile", CheckStatus.OK,
+            f"runtime profile is {label} (Mode={mode}/Type={search_type}) per '{ini_path}'",
+        )
 
     automatic = options.get("Automatic", "")
     report.profile["Automatic"] = automatic
@@ -407,7 +491,9 @@ def check_environment(
         work_dir, report,
         probed_writable=work_dir_writable, probe_error=work_dir_probe_error,
     )
+    check_workdir_location(work_dir, program_path, report)
     check_profile(ini_path, spectrum_type, requested_hits, report)
+    check_profile_source(ini_path, work_dir, report)
     check_libraries(library_dirs, report)
 
     processes, probe_error = running_nist_processes()

@@ -123,6 +123,42 @@ class CheckTests(unittest.TestCase):
         self.assertTrue(report.ok, report.summary())
         self.assertEqual(report.warnings, [], report.summary())
 
+    def test_a_workdir_that_is_not_the_program_directory_is_a_hard_failure(self):
+        # The automation reads its locator from the program directory, so a workDir
+        # anywhere else cannot work — and it fails silently, as a timeout.
+        elsewhere = self.h.root / "somewhere-else"
+        elsewhere.mkdir()
+        report = self.h.run(work_dir=elsewhere)
+        self.assertFalse(report.ok)
+        failed = {check.name: check for check in report.failures}
+        self.assertIn("workdir-location", failed)
+        check = failed["workdir-location"]
+        self.assertIn(str(elsewhere), check.detail)
+        self.assertIn(str(self.h.program), check.detail)
+        # The fix has to name the right target, including the WorkDir32 mistake that
+        # DEVELOPMENT.md records as the trap.
+        self.assertIn(str(self.h.program), check.fix)
+        self.assertIn("WorkDir32", check.fix)
+
+    def test_an_ini_outside_the_runtime_copy_is_a_hard_failure(self):
+        # Validating a file NIST never opens reports a profile the search will not run
+        # under — the failure mode this whole check exists to prevent.
+        stray = self.h.root / "settings_EI.INI"
+        stray.write_text(self.h.ini.read_text(encoding="latin-1"), encoding="latin-1")
+        report = self.h.run(ini_path=stray)
+        self.assertFalse(report.ok)
+        check = next(c for c in report.failures if c.name == "profile-source")
+        self.assertIn(str(stray), check.detail)
+        self.assertIn(str(self.h.ini), check.detail)
+
+    def test_a_correct_layout_passes_the_location_checks(self):
+        report = self.h.run()
+        passed = {check.name: check for check in report.checks if check.status == "ok"}
+        self.assertIn("workdir-location", passed)
+        self.assertIn("profile-source", passed)
+        # The profile verdict must name the file it came from, so a reader can see both.
+        self.assertIn(str(self.h.ini), passed["profile"].detail)
+
     def test_an_unanswerable_process_probe_warns_instead_of_passing(self):
         # "Could not verify" must not be presented as "verified". A live instance is
         # exactly what this probe exists to catch, and the symptom of missing it is a
