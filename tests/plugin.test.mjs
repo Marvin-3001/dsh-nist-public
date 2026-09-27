@@ -552,6 +552,99 @@ test('a failing preflight stops the search before NIST is launched', async () =>
   }
 })
 
+test('a marker that cannot be cleared stops the search instead of reusing it', async () => {
+  const runtime = makeRuntime()
+  try {
+    const query = join(runtime.root, 'q.msp')
+    writeFileSync(query, 'Name: x\r\n')
+    // A non-empty directory where SRCRESLT.TXT belongs: deletion cannot succeed, which is
+    // the shape of "another process holds the file open" without needing a real locker.
+    mkdirSync(join(runtime.programDir, RESULT_NAME))
+    writeFileSync(join(runtime.programDir, RESULT_NAME, 'occupied'), 'x')
+
+    let spawned = false
+    await assert.rejects(
+      () => runSearch({
+        programPath: runtime.programPath,
+        workDir: runtime.programDir,
+        queryPath: query,
+        specPath: join(runtime.programDir, 'spec.fil'),
+        searchTimeoutS: 0.05,
+        spawn: () => {
+          spawned = true
+          return { pid: 4, terminate: () => {}, waitForExit: async () => {} }
+        },
+        wait: async () => {},
+      }),
+      (error) => {
+        assert.equal(error.code, 'STALE_MARKER')
+        assert.match(error.message, /earlier run|still present/)
+        return true
+      },
+    )
+    assert.equal(
+      spawned, false,
+      'a search must not start while an earlier run\'s marker is still readable',
+    )
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('a failed finalize keeps the raw result instead of deleting the only copy', async () => {
+  const runtime = makeRuntime()
+  try {
+    const queryPath = join(runtime.root, 'q.msp')
+    writeFileSync(queryPath, 'Name: x\r\nNum Peaks: 1\r\n  50 100; \r\n')
+    const resultPath = join(runtime.programDir, RESULT_NAME)
+
+    const bridge = {
+      withSearchSlot: (work) => work(bridge),
+      prepareQuery: async () => ({
+        runId: 'r7',
+        queryPath,
+        hitsPath: join(runtime.root, 'hits.csv'),
+        reportPath: join(runtime.root, 'report.md'),
+        snapshotPath: join(runtime.root, 'snap.json'),
+        snapshot: { runId: 'r7' },
+        query: { source: 'x.csv' },
+        topPeaks: [],
+        warnings: [],
+      }),
+      preflight: async () => ({ ok: true, checks: [], profile: { Mode: '1', Type: '1' } }),
+      finalize: async () => { throw new Error('disk full while writing the hit table') },
+    }
+    const tools = buildTools(bridge, makeConfig(runtime), undefined, {
+      spawn: () => {
+        writeFileSync(join(runtime.programDir, READY_NAME), 'ok')
+        writeFileSync(resultPath, 'Unknown: x *No Hits found*\n')
+        return { pid: 2, terminate() {}, waitForExit: async () => {} }
+      },
+    })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+
+    let caught = null
+    try {
+      await search.execute({ source: 'x.csv' }, { signal: undefined })
+    } catch (error) {
+      caught = error
+    }
+
+    assert.ok(caught, 'the search must fail when finalize fails')
+    assert.match(caught.message, /disk full/)
+    assert.equal(
+      existsSync(resultPath), true,
+      'NIST\'s own output must survive a finalize failure: with no archive it is the only copy',
+    )
+    // The failure must name the material needed to re-parse or reproduce the run.
+    assert.equal(caught.extra.resultPath, resultPath)
+    assert.equal(caught.extra.queryPath, queryPath)
+    assert.equal(caught.extra.runId, 'r7')
+  } finally {
+    runtime.cleanup()
+  }
+})
+
 test('a passing preflight with warnings carries them into the report snapshot', async () => {
   const runtime = makeRuntime()
   try {
@@ -600,6 +693,10 @@ test('a passing preflight with warnings carries them into the report snapshot', 
     assert.deepEqual(finalized.warnings, ['query warning', 'hit-ceiling: at most 2 hits'])
     assert.equal(finalized.snapshot.profile.Mode, '1')
     assert.equal(finalized.paths.result, join(runtime.programDir, RESULT_NAME))
+    assert.equal(
+      existsSync(join(runtime.programDir, RESULT_NAME)), false,
+      'once the result is archived it is removed from the runtime copy',
+    )
   } finally {
     runtime.cleanup()
   }

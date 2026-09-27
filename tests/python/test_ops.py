@@ -167,3 +167,47 @@ class SnapshotReproducibilityTests(unittest.TestCase):
         snapshot = prepared["snapshot"]
         self.assertAlmostEqual(snapshot["requestedRetentionTimeMin"], requested, places=6)
         self.assertLessEqual(abs(snapshot["retentionTimeMin"] - requested), 0.05)
+
+
+class FinalizeEvidenceTests(unittest.TestCase):
+    """A failed finalize must not cost the evidence.
+
+    Measured before the fix: with the archive written last, a failing hit table left no
+    archive at all — and the tool layer then deleted the runtime copy, so a search NIST
+    had completed left nothing behind. The archive therefore goes first.
+    """
+
+    def test_the_raw_result_is_archived_even_when_the_hit_table_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            raw = root / "SRCRESLT.TXT"
+            raw.write_text("Unknown: q  *No Hits found*\n", encoding="latin-1")
+            archive = root / "archived.SRCRESLT.txt"
+            # A file where the hit table's parent directory should be: that write must fail.
+            blocked = root / "blocked"
+            blocked.write_text("this is a file, not a directory", encoding="utf-8")
+
+            with self.assertRaises(OSError):
+                ops.op_finalize({
+                    "resultPath": str(raw),
+                    "runId": "p1-7",
+                    "topN": 5,
+                    "query": {"source": str(raw)},
+                    "snapshot": {},
+                    "topPeaks": [],
+                    "warnings": [],
+                    "paths": {
+                        "result": str(raw),
+                        "hits": str(blocked / "x.hits.csv"),
+                        "report": str(root / "r.report.md"),
+                        "resultCopy": str(archive),
+                    },
+                })
+
+            self.assertTrue(
+                archive.exists(),
+                "NIST's own output is the evidence behind the report and must be archived "
+                "before any other write can fail",
+            )
+            self.assertIn("No Hits found", archive.read_text(encoding="latin-1"))
+            self.assertTrue(raw.exists(), "the runtime copy is the Node layer's to remove, not ours")

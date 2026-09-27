@@ -117,11 +117,31 @@ class CheckTests(unittest.TestCase):
 
     def test_a_healthy_environment_passes_every_check(self):
         # Guard against a stray NIST instance on a developer machine.
-        if preflight.running_nist_processes():
+        if preflight.running_nist_processes()[0]:
             self.skipTest("a NIST instance is running on this machine")
         report = self.h.run()
         self.assertTrue(report.ok, report.summary())
         self.assertEqual(report.warnings, [], report.summary())
+
+    def test_an_unanswerable_process_probe_warns_instead_of_passing(self):
+        # "Could not verify" must not be presented as "verified". A live instance is
+        # exactly what this probe exists to catch, and the symptom of missing it is a
+        # search that silently never starts.
+        original = preflight.subprocess.run
+
+        def denied(*_args, **_kwargs):
+            raise OSError("Access is denied")
+
+        preflight.subprocess.run = denied
+        try:
+            report = self.h.run()
+        finally:
+            preflight.subprocess.run = original
+
+        concurrency = next(c for c in report.checks if c.name == "concurrency")
+        self.assertEqual(concurrency.status, preflight.CheckStatus.WARN)
+        self.assertIn("Access is denied", concurrency.detail)
+        self.assertTrue(report.ok, "a warning must not refuse the search on its own")
 
     def test_profile_mismatch_is_a_hard_failure_naming_both_sides(self):
         self.h.write_profile(ei=False, automatic=1, hits=10)  # Tandem profile

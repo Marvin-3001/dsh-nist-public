@@ -368,13 +368,16 @@ def op_finalize(args: dict[str, Any]) -> dict[str, Any]:
     report_path = pathlib.Path(paths["report"]) if paths.get("report") else None
     raw_path = pathlib.Path(paths["resultCopy"]) if paths.get("resultCopy") else None
 
-    if hits_path is not None:
-        report_module.write_hits_csv(parsed, hits_path)
-
-    # Keep NIST's own output verbatim: it is the evidence behind the report, and it
-    # is archived here because the runtime directory copy is cleaned after each run.
+    # Archive NIST's own output FIRST. It is the evidence behind the report, and the
+    # runtime directory copy is cleaned once the run is done — so if a later write fails,
+    # this has to be the thing that survived, not the thing that was skipped. (Measured:
+    # with the archive written last, a failing hit table left no archive at all, and the
+    # tool layer then deleted the only remaining copy.)
     if raw_path is not None:
         report_module.write_text_file(text, raw_path)
+
+    if hits_path is not None:
+        report_module.write_hits_csv(parsed, hits_path)
 
     rendered = report_module.render_report(
         run_id=str(args.get("runId", "")),

@@ -148,11 +148,19 @@ def read_work_dir(win_ini: pathlib.Path) -> str | None:
     return match.group(1) if match else None
 
 
-def running_nist_processes() -> list[str]:
-    """Names of live NIST processes that would collide with a search.
+def running_nist_processes() -> tuple[list[str] | None, str | None]:
+    """Live NIST processes that would collide with a search, or ``None`` if unknown.
 
-    A running instance silently absorbs a new launch and exits, so the caller's
-    wait would time out against a search that never started.
+    A running instance silently absorbs a new launch and exits, so the caller's wait
+    would time out against a search that never started.
+
+    ``None`` means the probe could not answer — ``tasklist`` missing, blocked by policy,
+    or too slow. That is deliberately distinct from ``[]`` ("asked, and nothing is
+    running"): reporting an unanswerable probe as "no instance is running" would assert
+    a check that never happened, and a live instance would then swallow the search and
+    present it as a timeout.
+
+    :returns: ``(processes, None)`` when the answer is known, ``(None, reason)`` when not.
     """
 
     try:
@@ -160,12 +168,12 @@ def running_nist_processes() -> list[str]:
             ["tasklist", "/FI", "IMAGENAME eq nistms.exe", "/NH"],
             capture_output=True, text=True, timeout=20, check=False,
         )
-    except (OSError, subprocess.SubprocessError):
-        return []
+    except (OSError, subprocess.SubprocessError) as error:
+        return None, f"{type(error).__name__}: {error}"
     output = completed.stdout or ""
     if "nistms.exe" not in output.lower():
-        return []
-    return ["nistms.exe"]
+        return [], None
+    return ["nistms.exe"], None
 
 
 def check_program(program_path: pathlib.Path, report: PreflightReport) -> None:
@@ -402,13 +410,22 @@ def check_environment(
     check_profile(ini_path, spectrum_type, requested_hits, report)
     check_libraries(library_dirs, report)
 
-    processes = running_nist_processes()
+    processes, probe_error = running_nist_processes()
     if processes:
         report.add(
             "concurrency", CheckStatus.FAIL,
             f"{', '.join(processes)} is already running",
             "close NIST MS Search first: a running instance absorbs a new launch and "
             "exits, so the search silently never starts",
+        )
+    elif processes is None:
+        # "Could not verify" is not "verified": a live instance is exactly what this
+        # probe exists to catch, so the outcome is a warning the settings owner can see.
+        report.add(
+            "concurrency", CheckStatus.WARN,
+            f"could not verify that no NIST instance is running ({probe_error})",
+            "the process probe did not run; if a NIST instance is open, the search will be "
+            "absorbed and present itself as a timeout. Close NIST MS Search to be sure",
         )
     else:
         report.add("concurrency", CheckStatus.OK, "no NIST instance is running")

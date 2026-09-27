@@ -185,6 +185,14 @@ nist_hits    resultPath=C:/out/nist/logs/r20260101-120000.SRCRESLT.txt
   快照记的是**实际生效的值**（不只是显式传的那些）：`mode` / `windowMin` / `merge` / `mergeTolerance` /
   `mzMin` / `mzMax` / `minIntensity` / `minRelativePercent` / `peakBudgetBytes` / `name` 全部落在第 3 节，
   未给的记其默认值、未设上限的记 `null`。两个只差一个参数的检索，**快照必然不同**。
+- **上一轮的残留标记不会被"尽力删除"糊过去**：每次检索前必须先清掉 `SRCREADY.TXT` 与 `SRCRESLT.TXT`。
+  清不掉（别的进程占着、权限不足、路径不是预期的文件）就以 `STALE_MARKER` **拒绝开跑**，并告诉你清哪个文件——
+  否则上一轮的命中会被当成这一轮的。清理只在**开跑之前**是硬条件；跑完之后的清理是尽力而为。
+- **并发探测"答不出来"报 WARN，不报 OK**：`nist_check` 用 `tasklist` 确认没有别的 NIST 实例在跑；探测本身
+  失败（被策略拦、超时）时给 `warn` 并写明底层错误，**不再**谎称"没有实例在运行"。WARN 不会拦住检索。
+- **归档写在最前面**：NIST 的原始结果先落盘，再写命中表与报告。任何一步失败都至少留下原始输出；
+  而且 **`finalize` 失败时不会删除运行副本里的结果文件**（没有归档时那是唯一的一份），失败的错误里会带上
+  `queryPath` / `resultPath` / `runId`，事后可用 `nist_hits` 补解析。
 
 ### 产物
 
@@ -200,6 +208,10 @@ nist_hits    resultPath=C:/out/nist/logs/r20260101-120000.SRCRESLT.txt
 
 每次检索结束后，运行副本里的瞬态文件（定位文件、完成信号、结果文件）会被清掉；NIST 自己的状态文件
 （`.HLM`、`.WRN`、数据库表）保持不动，原始结果在清理前已归档到上面最后一行的位置。
+
+**写入顺序是有意的**：NIST 原始结果的归档**最先**写，然后是命中表、报告、快照。所以即使后面的某一步失败，
+`nist/logs/<run>.SRCRESLT.txt` 也已经落盘，可以直接交给 `nist_hits` 重新解析。相应地，**`finalize` 失败时
+运行副本里的结果文件不会被删除**——没有归档时那是唯一的一份；它会在下一次检索开跑前由残留标记守卫处理。
 
 ## 已知限制
 
