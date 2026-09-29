@@ -46,18 +46,31 @@ dsh plugin --profile <profile> add <本仓库目录>
 
 ### 2. Python 环境
 
-插件默认使用自身目录下的 `.venv`；没有 `.venv` 时退回 PATH 里的 `python`。
+插件默认使用自身目录下的 `.venv`；没有 `.venv` 时退回 PATH 里的 `python`。依赖版本写在
+本仓库的 `requirements.txt` 里，它是本插件 `.venv` 在 CPython 3.11.9 / Windows 上
+`python -m pip freeze` 的**原样输出**：
 
 ```powershell
+# Windows
 python -m venv .venv
-& .\.venv\Scripts\python.exe -m pip install "pymzml==2.6.0"
+& .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-离线环境可把 `pymzml` 及其依赖（`numpy`、`regex`）预先 `pip download` 成本地目录，再：
-
-```powershell
-& .\.venv\Scripts\python.exe -m pip install --no-index --find-links <wheel 目录> "pymzml==2.6.0"
+```bash
+# macOS / Linux
+python3 -m venv .venv
+./.venv/bin/python -m pip install -r requirements.txt
 ```
+
+**一律写成 `<解释器> -m pip`，不要用 `.venv\Scripts\pip.exe`，也不要用 `activate`。**
+解释器本体按自身所在目录向上找 `pyvenv.cfg`，环境被移动过也照常工作；而 `pip.exe` 与
+`activate.bat` 把创建时的绝对路径写死在文件里，环境一旦移动就会失效，且 `pip.exe` 是
+**静默失败**（`exit 1`、无任何输出）。
+
+只读峰表 CSV（`dsh-ms` 的 `ms_spectrum` 产物）时，这个文件一个包都不需要装——`pymzML`
+仅用于读 mzML。
+
+
 
 ### 3. 准备运行副本（一条命令）
 
@@ -272,7 +285,9 @@ $env:DSH_NIST_RT      = '15.9459'      # mzML 输入时必填
 node tests\acceptance.mjs
 ```
 
-设计与实现细节见 [DEVELOPMENT.md](DEVELOPMENT.md)。
+设计与实现细节见《dsh-nist 设计与实现说明》—— 该文档**不在本插件仓库内**，位于工作区
+`docs/dsh-nist/dsh-nist-设计与实现说明.md`；边界、创建路线、真 bug 与修订记录等历史档案见同目录的
+`dsh-nist-设计说明.md`。
 
 ## 许可与合规
 

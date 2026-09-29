@@ -21,8 +21,8 @@
     "tools",
     "cordis.patch.yml",
     "README.md",
-    "DEVELOPMENT.md",
     "LICENSE",
+    "requirements.txt",
     "!python/**/__pycache__",
     "!python/**/*.pyc"
   ],
