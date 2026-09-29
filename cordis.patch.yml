@@ -50,6 +50,13 @@
         # Hits the report asks for. Must not exceed "Number of Hits to Print" in
         # the NIST MS Search Automation tab, which preflight checks.
         topN: 10
+        # outputDir is deliberately NOT pinned: the tool layer defaults it to
+        # <session workspace>/output/dsh-nist — the unified layout shared with dsh-ms and
+        # dsh-gate, each under its own name in the workspace's output/ root. If you do pin it,
+        # pin it at THAT level (`<somewhere>/output/dsh-nist`), never at the shared `output/`
+        # root: the value you give IS this plugin's artifact root, and the root would drop the
+        # plugin name and mix these files with the other two plugins'.
+        #
         # Declared so the intent is visible, but NOT implemented: the plugin never
         # modifies the NIST profile. lib/index.js logs a notice when it is true.
         autoTuneIni: false

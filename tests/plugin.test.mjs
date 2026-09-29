@@ -840,3 +840,71 @@ test('the check tool and parse tool describe themselves without searching', () =
     runtime.cleanup()
   }
 })
+
+// --------------------------------------------------------------------------- //
+// The unified output directory
+// --------------------------------------------------------------------------- //
+
+/**
+ * Run `nist_hits` once and report what it told the worker to write.
+ *
+ * The parse tool is used because it resolves the output directory through the same
+ * `outputDirArg` the search uses, and reaches `finalize` without starting NIST.
+ * @param {object} config - the plugin configuration.
+ * @param {object} args - the tool arguments.
+ * @param {string} workspace - the session workspace the call belongs to.
+ * @returns {Promise<object>} the arguments `finalize` received.
+ */
+async function parseInto(config, args, workspace) {
+  let captured = null
+  const bridge = { finalize: async (value) => { captured = value; return { summary: {} } } }
+  const tools = buildTools(bridge, config, undefined, { spawn: () => ({}) })
+  const parse = tools.find((tool) => tool.name === PARSE_TOOL_NAME)
+  await parse.execute(args, { agent: { session: { header: { cwd: workspace } } } })
+  assert.ok(captured, 'finalize must be called')
+  return captured
+}
+
+test('the default output directory is the session workspace, under output/dsh-nist', async () => {
+  const runtime = makeRuntime()
+  const workspace = mkdtempSync(join(tmpdir(), 'dsh-nist-workspace-'))
+  try {
+    const captured = await parseInto(makeConfig(runtime), { resultPath: 'C:/in/SRCRESLT.TXT' }, workspace)
+    const root = join(workspace, 'output', 'dsh-nist')
+    assert.equal(captured.paths.hits, join(root, 'hits', `${captured.runId}.hits.csv`))
+    assert.equal(captured.paths.report, join(root, 'reports', `${captured.runId}.report.md`))
+    // No plugin-named level is added on top of the directory the tool layer resolved.
+    assert.ok(!captured.paths.report.includes(join('dsh-nist', 'nist')))
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+    runtime.cleanup()
+  }
+})
+
+test('an explicit outputDir wins, a relative one anchors, and a pinned one outranks the default', async () => {
+  const runtime = makeRuntime()
+  const workspace = mkdtempSync(join(tmpdir(), 'dsh-nist-workspace-'))
+  try {
+    const config = makeConfig(runtime)
+    const explicit = await parseInto(config, { resultPath: 'C:/in/SRCRESLT.TXT', outputDir: 'D:/elsewhere' }, workspace)
+    assert.ok(explicit.paths.hits.startsWith(join('D:/elsewhere', 'hits')))
+
+    const relative = await parseInto(config, { resultPath: 'C:/in/SRCRESLT.TXT', outputDir: 'derived' }, workspace)
+    assert.ok(relative.paths.hits.startsWith(join(workspace, 'derived', 'hits')))
+
+    // A deployment-pinned directory replaces the session workspace, it does not stack under it.
+    let captured = null
+    const bridge = { finalize: async (value) => { captured = value; return { summary: {} } } }
+    const pinned = join(runtime.root, 'pinned')
+    const tools = buildTools(bridge, config, pinned, { spawn: () => ({}) })
+    await tools
+      .find((tool) => tool.name === PARSE_TOOL_NAME)
+      .execute({ resultPath: 'C:/in/SRCRESLT.TXT' }, {
+        agent: { session: { header: { cwd: workspace } } },
+      })
+    assert.ok(captured.paths.hits.startsWith(join(pinned, 'hits')))
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+    runtime.cleanup()
+  }
+})

@@ -211,3 +211,33 @@ class FinalizeEvidenceTests(unittest.TestCase):
             )
             self.assertIn("No Hits found", archive.read_text(encoding="latin-1"))
             self.assertTrue(raw.exists(), "the runtime copy is the Node layer's to remove, not ours")
+
+
+class RunLayoutTests(unittest.TestCase):
+    """The artifact root is the call's output directory itself.
+
+    The tool layer resolves a call's directory to ``<session workspace>/output/dsh-nist`` and
+    passes it as ``scratchDir``. Adding a plugin-named level here would write that name twice
+    (``output/dsh-nist/nist/...``) and put the files somewhere no reader was told to look.
+    """
+
+    def test_no_plugin_named_level_is_added_below_the_output_directory(self):
+        layout = ops._run_layout(pathlib.Path("/out/dsh-nist"), "r20260101-000000")
+
+        self.assertEqual(layout["root"], pathlib.Path("/out/dsh-nist"))
+        self.assertEqual(
+            layout["queries"], pathlib.Path("/out/dsh-nist/queries/r20260101-000000.msp")
+        )
+        self.assertEqual(
+            layout["hits"], pathlib.Path("/out/dsh-nist/hits/r20260101-000000.hits.csv")
+        )
+        self.assertEqual(
+            layout["reports"], pathlib.Path("/out/dsh-nist/reports/r20260101-000000.report.md")
+        )
+        self.assertEqual(
+            layout["snapshots"],
+            pathlib.Path("/out/dsh-nist/logs/r20260101-000000.snapshot.json"),
+        )
+        self.assertEqual(
+            layout["results"], pathlib.Path("/out/dsh-nist/logs/r20260101-000000.SRCRESLT.txt")
+        )

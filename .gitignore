@@ -1,8 +1,11 @@
 # Virtual environment: the interpreter the worker runs under.
 .venv/
 
-# Plugin output. NIST query files, hit CSVs, reports, and logs all land here when
-# a call runs without a session workspace.
+# Plugin output. Query files, hit CSVs, reports and logs go under the calling session's
+# workspace by default (<workspace>/output/dsh-nist), outside this repo. These entries matter
+# only when a deployment pins `outputDir` back into the checkout; `output_nist/` is the
+# pre-unification name and is kept so an old local directory cannot slip into a commit.
+output/
 output_nist/
 
 # Never commit anything derived from the NIST libraries. The libraries are

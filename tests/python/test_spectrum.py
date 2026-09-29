@@ -8,8 +8,9 @@ real converted file, as the pair
     <name>/spectrum_rt<retention>min.csv
 
 point ``DSH_NIST_REAL_DATA`` at the mzML to choose one explicitly; when the variable is
-unset the workspace's own ``output`` is searched instead, so the mzML cases run by
-default wherever a converted run exists. Only a workspace with no converted run at all
+unset the workspace's own ``output/dsh-ms`` is searched instead (falling back to the
+pre-unification ``output``), so the mzML cases run by default wherever a converted
+run exists. Only a workspace with no converted run at all
 skips them, and the skip says which paths were tried rather than staying silent: an
 mzML backend that is never exercised is how a position-vs-id defect survived here
 unnoticed.
@@ -34,8 +35,9 @@ def _repository_fallback() -> tuple[pathlib.Path, pathlib.Path, float] | None:
     ``DSH_NIST_REAL_DATA`` remains the documented way to point the suite at a run,
     but a gate that is *silent* when it is unset is how the mzML backend went
     untested for so long: every mzML case skipped and the suite stayed green. So
-    when the variable is absent, the workspace's own ``output`` is searched,
-    which is where ``dsh-ms`` writes. A missing file is reported as a skip that
+    when the variable is absent, the workspace's own ``output/dsh-ms`` is searched
+    — which is where ``dsh-ms`` writes — plus the pre-unification ``output``
+    that an older workspace still holds. A missing file is reported as a skip that
     says so, never as a pass.
 
     Candidates are ranked by the distinct ms levels they actually contain, and the
@@ -47,26 +49,36 @@ def _repository_fallback() -> tuple[pathlib.Path, pathlib.Path, float] | None:
     tests_dir = pathlib.Path(__file__).resolve().parent
     best: tuple[tuple[int, int, int], pathlib.Path, pathlib.Path, float] | None = None
     for root in (tests_dir, *tests_dir.parents[:4]):
-        output_dir = root / "output"
-        if not output_dir.is_dir():
-            continue
-        for mzml in sorted(output_dir.glob("*.mzML")):
-            run_dir = mzml.with_suffix("")
-            if not run_dir.is_dir():
+        # `output/dsh-ms` is where `dsh-ms` writes now; `output` is the pre-unification
+        # location, still populated in a workspace that has not been re-run since. Both are
+        # searched on purpose: an old run is still a real run, and silently skipping the mzML
+        # cases is how this backend went untested before.
+        for output_dir in (root / "output" / "dsh-ms", root / "output"):
+            if not output_dir.is_dir():
                 continue
-            usable: list[tuple[float, pathlib.Path]] = []
-            for csv_path in sorted(run_dir.glob("spectrum_rt*min.csv")):
-                match = re.search(r"rt([0-9]+(?:\.[0-9]+)?)min", csv_path.name)
-                if match:
-                    usable.append((float(match.group(1)), csv_path))
-            if not usable:
-                continue
-            retention, csv_path = min(usable)
-            # Rank by: most distinct ms levels, then most usable retention times,
-            # then the smallest file (a fast test).
-            rank = (-len(_distinct_ms_levels(mzml)), -len(usable), mzml.stat().st_size)
-            if best is None or rank < best[0]:
-                best = (rank, mzml, csv_path, retention)
+            for mzml in sorted(output_dir.glob("*.mzML")):
+                # The derived directory is `<stem>` before the query-signature change and
+                # `<stem>_<path digest>` after it, so match by prefix. An exact name match
+                # quietly found nothing once the digests were added.
+                run_dirs = [
+                    item
+                    for item in sorted(output_dir.iterdir())
+                    if item.is_dir() and item.name.startswith(mzml.stem)
+                ]
+                for run_dir in run_dirs:
+                    usable: list[tuple[float, pathlib.Path]] = []
+                    for csv_path in sorted(run_dir.glob("spectrum_rt*min.csv")):
+                        match = re.search(r"rt([0-9]+(?:\.[0-9]+)?)min", csv_path.name)
+                        if match:
+                            usable.append((float(match.group(1)), csv_path))
+                    if not usable:
+                        continue
+                    retention, csv_path = min(usable)
+                    # Rank by: most distinct ms levels, then most usable retention times,
+                    # then the smallest file (a fast test).
+                    rank = (-len(_distinct_ms_levels(mzml)), -len(usable), mzml.stat().st_size)
+                    if best is None or rank < best[0]:
+                        best = (rank, mzml, csv_path, retention)
 
     if best is None:
         return None
@@ -266,7 +278,11 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(selected.top_peaks(2), [(20.0, 9.0), (30.0, 4.0)])
 
 
-@unittest.skipUnless(_real_mzml_ready(), f"no real mzML run found (set DSH_NIST_REAL_DATA); looked for output/*.mzML")
+@unittest.skipUnless(
+    _real_mzml_ready(),
+    "no real mzML run found (set DSH_NIST_REAL_DATA); looked for output/dsh-ms/*.mzML "
+    "and output/*.mzML",
+)
 class RealMzmlTests(unittest.TestCase):
     """The mzML backend, against a real converted run.
 

@@ -139,7 +139,7 @@ YAML 里写路径建议用正斜杠（`C:/NIST/mainlib`）或给含 `#`、空格
 | `searchTimeoutS` | 否 | 等完成信号的时限，默认 300 秒 |
 | `graceMs` / `requestTimeoutMs` | 否 | 进程树终止宽限（默认 5000 ms）与单次 worker 请求上限（默认 900000 ms） |
 | `iniPath` | 否 | 副本的 `nistms.ini`；默认 `<workDir>/nistms.ini`。**必须位于 `workDir` 内**（见下） |
-| `outputDir` | 否 | 固定产物目录；默认写调用会话的工作区 |
+| `outputDir` | 否 | 固定产物目录（**本插件的产物根**）；默认写调用会话工作区的 `output/dsh-nist` |
 | `autoTuneIni` | 否 | 仅声明意图，**未实现**：插件永不修改 NIST 配置 |
 
 配置在装配时校验：`programPath` 不存在、`libraryDirs` 为空、`spectrumType` 取值非法都会**当场报错**，
@@ -182,7 +182,7 @@ nist_hits    resultPath=C:/out/nist/logs/r20260101-120000.SRCRESLT.txt
 | `mergeTolerance` | `window` 合并时视为同一峰的 m/z 跨度，默认 0.01 Da |
 | `peakBudgetBytes` | 提交谱**峰表块**的字节预算，默认 `140000`（NIST 声明的谱图上限）。超预算时按强度从最弱开始裁，报告写明裁了多少。调大不会突破 NIST 自己的限制（它仍会裁，而且那一刀不会被报告） |
 | `topN` | 报告显示多少条命中 |
-| `outputDir` | 产物目录；默认是调用会话工作区的 `output` |
+| `outputDir` | 产物目录（**本插件的产物根**）；默认是调用会话工作区的 `output/dsh-nist` |
 
 几点行为约定：
 
@@ -223,21 +223,25 @@ nist_hits    resultPath=C:/out/nist/logs/r20260101-120000.SRCRESLT.txt
 
 ### 产物
 
-默认落在调用会话工作区的 `output/nist/` 下，按 run 编号命名：
+默认落在调用会话工作区的 `output/dsh-nist/` 下，按 run 编号命名。
 
-| 产物 | 路径 |
+**统一布局下没有多出来的一层插件名**：传进来的 `outputDir` 就是下面这张表的根。所以要在 profile 里
+固定它时，**写到插件这一层**（`<某个目录>/output/dsh-nist`）；只写到 `output/` 会让产物落在没有插件名的
+目录里，与 `dsh-ms`、`dsh-gate` 的产物混在一起。
+
+| 产物 | 路径（相对 `output/dsh-nist/`） |
 |---|---|
-| MSP 查询谱 | `nist/queries/<run>.msp` |
-| 完整命中表 | `nist/hits/<run>.hits.csv` |
-| 报告 | `nist/reports/<run>.report.md` |
-| 参数快照 | `nist/logs/<run>.snapshot.json` |
-| NIST 原始结果（归档） | `nist/logs/<run>.SRCRESLT.txt` |
+| MSP 查询谱 | `queries/<run>.msp` |
+| 完整命中表 | `hits/<run>.hits.csv` |
+| 报告 | `reports/<run>.report.md` |
+| 参数快照 | `logs/<run>.snapshot.json` |
+| NIST 原始结果（归档） | `logs/<run>.SRCRESLT.txt` |
 
 每次检索结束后，运行副本里的瞬态文件（定位文件、完成信号、结果文件）会被清掉；NIST 自己的状态文件
 （`.HLM`、`.WRN`、数据库表）保持不动，原始结果在清理前已归档到上面最后一行的位置。
 
 **写入顺序是有意的**：NIST 原始结果的归档**最先**写，然后是命中表、报告、快照。所以即使后面的某一步失败，
-`nist/logs/<run>.SRCRESLT.txt` 也已经落盘，可以直接交给 `nist_hits` 重新解析。相应地，**`finalize` 失败时
+`logs/<run>.SRCRESLT.txt` 也已经落盘，可以直接交给 `nist_hits` 重新解析。相应地，**`finalize` 失败时
 运行副本里的结果文件不会被删除**——没有归档时那是唯一的一份；它会在下一次检索开跑前由残留标记守卫处理。
 
 ## 已知限制

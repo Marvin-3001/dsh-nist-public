@@ -71,13 +71,20 @@ def new_run_id(now: _datetime.datetime | None = None) -> str:
 
 
 def _run_layout(scratch_dir: pathlib.Path, run_id: str) -> dict[str, pathlib.Path]:
+    """Where one run's files go, relative to the call's output directory.
+
+    ``scratch_dir`` **is** this plugin's own directory: the tool layer resolves it to
+    ``<session workspace>/output/dsh-nist`` and passes it as ``scratchDir``. So it is used as the
+    artifact root directly, and a plugin-named level is deliberately absent — adding one would
+    produce ``output/dsh-nist/nist/...`` and write this plugin's name twice.
+    """
     return {
-        "root": scratch_dir / "nist",
-        "queries": scratch_dir / "nist" / "queries" / f"{run_id}.msp",
-        "hits": scratch_dir / "nist" / "hits" / f"{run_id}.hits.csv",
-        "reports": scratch_dir / "nist" / "reports" / f"{run_id}.report.md",
-        "snapshots": scratch_dir / "nist" / "logs" / f"{run_id}.snapshot.json",
-        "results": scratch_dir / "nist" / "logs" / f"{run_id}.SRCRESLT.txt",
+        "root": scratch_dir,
+        "queries": scratch_dir / "queries" / f"{run_id}.msp",
+        "hits": scratch_dir / "hits" / f"{run_id}.hits.csv",
+        "reports": scratch_dir / "reports" / f"{run_id}.report.md",
+        "snapshots": scratch_dir / "logs" / f"{run_id}.snapshot.json",
+        "results": scratch_dir / "logs" / f"{run_id}.SRCRESLT.txt",
     }
 
 
