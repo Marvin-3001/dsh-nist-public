@@ -34,8 +34,10 @@
       config:
         # Grace period for terminating the NIST search process tree.
         graceMs: 5000
-        # Bound on one worker request. One search is "write query, wait for the
-        # ready signal, parse the result", so this must exceed searchTimeoutS.
+        # Bound on one worker request. It does NOT bound the search: the wait for
+        # SRCREADY.TXT happens in the plugin's Node layer under searchTimeoutS. A
+        # worker request is "write the query" or "parse the result and render the
+        # report", so this only has to cover a large peak list and a large hit table.
         requestTimeoutMs: 900000
         # searchTimeoutS bounds the wait for SRCREADY.TXT. NIST MS Search does not
         # report progress, so a stuck search is indistinguishable from a slow one

@@ -26,10 +26,11 @@
 
 | # | 需要什么 | 谁提供 |
 |---|---|---|
-| 1 | **NIST MS Search 程序与授权库**（含 `nistms.exe` 与 `mainlib` 等库目录） | 你自己购买安装。本插件**不分发**任何 NIST 内容 |
-| 2 | **Python 3.11+**，读 mzML 时需要 `pymzML` | 见"安装 → 2. Python 环境"。只读峰表 CSV 时无需任何第三方包 |
-| 3 | **DeepSeek Harness**（`dsh`）以及一个 profile | 你的环境 |
-| 4 | 一个有**桌面交互会话**的运行环境 | `nistms.exe` 是 GUI 程序，无桌面上下文时检索会失败 |
+| 1 | **Windows**（本插件目前只在 Windows 上可用，没有其他平台的路径） | `nistms.exe` 是 Windows GUI 程序；并发探测调 `tasklist`，工作目录上下文读 `WIN.INI` |
+| 2 | **NIST MS Search 程序与授权库**（含 `nistms.exe` 与 `mainlib` 等库目录） | 你自己购买安装。本插件**不分发**任何 NIST 内容 |
+| 3 | **Python 3.11+**，读 mzML 时需要 `pymzML` | 见"安装 → 2. Python 环境"。只读峰表 CSV 时无需任何第三方包 |
+| 4 | **DeepSeek Harness**（`dsh`）以及一个 profile | 你的环境 |
+| 5 | 一个有**桌面交互会话**的运行环境 | `nistms.exe` 是 GUI 程序，无桌面上下文时检索会失败 |
 
 ## 安装
 
@@ -39,8 +40,20 @@
 dsh plugin --profile <profile> add <本仓库目录>
 ```
 
-`dsh plugin add` 会按 `peerDependencies` 正确建立依赖链接。**只手工改 profile 的 `package.json`
-而不做依赖安装，`dsh` 启动会报 `cannot resolve profile bundle "dsh-nist"`。**
+`dsh plugin add` 会按 `peerDependencies` 正确建立依赖链接，**并把这行 bundle 追加进 profile
+`package.json` 的 `dsh.profile.bundles`**（本包声明了 `dsh.bundle.patch`，所以安装后会被自动启用）——
+一条命令即可，不需要再手工加一次。
+
+**若手工做**（不经 `dsh plugin`），两件事都要做：`~/.dsh/profiles/<profile>/package.json` 里加依赖
+`"dsh-nist": "link:<本仓库目录>"`，**并且**把 `dsh-nist` 追加进同文件的 `dsh.profile.bundles`。
+**只往 `package.json` 里写依赖、而没有真正安装**（没有 profile 下的 `node_modules` 链接），
+`dsh` 启动会报 `cannot resolve profile bundle "dsh-nist"`。
+
+安装后可以不重启先核对组合结果（它只拼装 patch 层，不会真的启动插件）：
+
+```powershell
+dsh --profile <profile> --dump-config | Select-String -Pattern 'id: nist' -Context 0,12
+```
 
 **新增 bundle 需要重启 `dsh web` 才会生效。**
 
@@ -51,16 +64,11 @@ dsh plugin --profile <profile> add <本仓库目录>
 `python -m pip freeze` 的**原样输出**：
 
 ```powershell
-# Windows
 python -m venv .venv
 & .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-```bash
-# macOS / Linux
-python3 -m venv .venv
-./.venv/bin/python -m pip install -r requirements.txt
-```
+**本插件只在 Windows 上运行**（见"准备清单"第 1 条），所以上面两条就是全部步骤，没有别的平台路径。
 
 **一律写成 `<解释器> -m pip`，不要用 `.venv\Scripts\pip.exe`，也不要用 `activate`。**
 解释器本体按自身所在目录向上找 `pyvenv.cfg`，环境被移动过也照常工作；而 `pip.exe` 与
@@ -70,12 +78,10 @@ python3 -m venv .venv
 只读峰表 CSV（`dsh-ms` 的 `ms_spectrum` 产物）时，这个文件一个包都不需要装——`pymzML`
 仅用于读 mzML。
 
-
-
 ### 3. 准备运行副本（一条命令）
 
 NIST 的自动化会在**程序目录**里写定位文件与结果文件，所以不能把它指向安装目录。仓库自带脚本
-完成这件事：复制程序目录顶层的文件（不复制库子目录）、选好档位、并把自动化依赖的两个设置写好。
+完成这件事：复制程序目录顶层的文件（不复制库子目录）、选好档位、并把自动化依赖的几个设置写好。
 
 ```powershell
 .\tools\prepare-runtime.ps1 -Source <NIST 程序目录> -Profile ei -Hits 10
@@ -84,18 +90,24 @@ NIST 的自动化会在**程序目录**里写定位文件与结果文件，所�
 它做的事：
 
 1. 校验 `-Source` 里确实有 `nistms.exe`；
-2. 把程序目录**顶层全部文件**复制到 `<Source>-runtime`（约 250 MB，库子目录不复制）；
-3. 把 `settings_EI.INI` 或 `settings_MSMS.INI` 拷成副本的 `nistms.INI`；
+2. 把程序目录**顶层全部文件**复制到 `<Source>-runtime`（库子目录不复制）；
+3. 把 `settings_EI.INI` 或 `settings_MSMS.INI` 拷成副本的 `nistms.ini`；
 4. 写好 `Mode` / `Type`（按 `-Profile`）、`Automatic=1`、`Hits to Print`（按 `-Hits`）；
 5. 用插件自己的预检逐个核对，任一硬项不合格即退出并说明原因；
 6. 打印可直接粘贴的 profile 配置行。
 
-副本通过自己的 `nistms.INI` 里那条**绝对路径** `Library Directory` 读原库，所以**不需要复制库文件**。
+其余参数：`-Dest`（副本位置，默认 `<Source>-runtime`）、`-Force`（覆盖已存在的副本）、
+`-LibraryDirs`（**要核对**的库目录，默认取 `mainlib`、`replib`、`nist_ri`，三个都不在时退化为程序目录旁
+全部带 `LIBSIGN.MSD` 的目录）。注意 `-LibraryDirs` **只决定脚本核对哪几个库，不写进 NIST 的档位**：
+真正被检索的库由副本自己 `nistms.ini` 里的 `Library Directory` 决定，所以把没被检索的库列进来，
+只会让 `nist_check` 多报几条"已核对"。
+
+副本通过自己的 `nistms.ini` 里那条**绝对路径** `Library Directory` 读原库，所以**不需要复制库文件**。
 
 **若手工做这件事**，必须同时满足：档位与样品一致（见下表）、`[Search Options] Automatic=1`、
 `Hits to Print` ≥ 你要的命中数（**默认只有 2**，不改就会静默截断报告）。
 
-| 样品 | `-Profile` | `nistms.INI` 关键项 |
+| 样品 | `-Profile` | `nistms.ini` 关键项 |
 |---|---|---|
 | GC-EI / 标称质量 EI | `ei` | `Mode=1`、`Type=1` |
 | LC-MS/MS / 高分辨 MS/MS | `msms` | `Mode=2`、`Type=6` |
@@ -120,10 +132,12 @@ NIST 的自动化会在**程序目录**里写定位文件与结果文件，所�
     libraryDirs:
       - <NIST 程序目录>/mainlib
       - <NIST 程序目录>/replib
+      - <NIST 程序目录>/nist_ri
     spectrumType: ei
     topN: 10
 ```
 
+脚本按上面"`-LibraryDirs` 的默认值"打印这一段，所以实际列出的就是它核对过的那几个目录。
 YAML 里写路径建议用正斜杠（`C:/NIST/mainlib`）或给含 `#`、空格的路径加单引号。
 
 **patch 会整块替换该行的 `config`，所以要用的键必须全部写出来。**
@@ -133,17 +147,19 @@ YAML 里写路径建议用正斜杠（`C:/NIST/mainlib`）或给含 `#`、空格
 | `programPath` | 是 | **运行副本**里的 `nistms.exe`。指向 `nistms$.exe` 会被直接拒绝：那只是个启动器 |
 | `workDir` | 是 | 运行副本目录；**必须**与 `programPath` 所在目录相同（见下） |
 | `libraryDirs` | 是 | 要核对的库目录（本插件只读它们），每个应含 `LIBSIGN.MSD` |
-| `pythonPath` | 否 | 装了 `pymzML` 的解释器；默认用本仓库下的 `.venv` |
+| `pythonPath` | 否 | 装了 `pymzML` 的解释器；默认用本仓库下的 `.venv`。**显式给出且路径不存在时装配期直接报错** |
 | `spectrumType` | 否 | `ei` 或 `msms`，默认 `ei`；调用时可逐次覆盖。**必须与运行副本的档位一致**（`ei` 配 Mode=1/Type=1，`msms` 配 Mode=2/Type=6） |
 | `topN` | 否 | 报告显示多少条命中，默认 10；不得超过 NIST 的 `Hits to Print` |
 | `searchTimeoutS` | 否 | 等完成信号的时限，默认 300 秒 |
-| `graceMs` / `requestTimeoutMs` | 否 | 进程树终止宽限（默认 5000 ms）与单次 worker 请求上限（默认 900000 ms） |
-| `iniPath` | 否 | 副本的 `nistms.ini`；默认 `<workDir>/nistms.ini`。**必须位于 `workDir` 内**（见下） |
+| `graceMs` / `requestTimeoutMs` | 否 | 进程树终止宽限（默认 5000 ms）与单次 worker 请求上限（默认 900000 ms）。后者**不覆盖检索本身的等待**——等完成信号发生在插件的 Node 层，由 `searchTimeoutS` 限定 |
+| `iniPath` | 否 | 副本的 `nistms.ini`（Windows 下大小写不敏感；脚本与 CLI 里写作 `nistms.INI`，是同一个文件）；默认 `<workDir>/nistms.ini`。**必须位于 `workDir` 内**（见下） |
 | `outputDir` | 否 | 固定产物目录（**本插件的产物根**）；默认写调用会话工作区的 `output/dsh-nist` |
+| `winIniPath` | 否 | `nist_check` 会读它取 `WorkDir32`，作为一条**上下文**信息（`workdir-context`）；默认 Windows 上取 `%windir%\WIN.INI`。插件只读这个文件、从不修改，也**不**按它定位文件 |
 | `autoTuneIni` | 否 | 仅声明意图，**未实现**：插件永不修改 NIST 配置 |
 
-配置在装配时校验：`programPath` 不存在、`libraryDirs` 为空、`spectrumType` 取值非法都会**当场报错**，
-而不是等到第一次调用才失败。
+配置在装配时校验：`programPath` 不存在或指向 `nistms$.exe`、`workDir` 与 `programPath` 不同目录、
+`iniPath` 落在 `workDir` 之外、`libraryDirs` 为空、`spectrumType` 取值非法、`pythonPath` 显式给出却不存在，
+都会**当场报错**，而不是等到第一次调用才失败。
 
 **两处位置必须是"自动化真正用的那个"，否则拒绝加载（装配期）也会在预检里报 FAIL：**
 
@@ -164,14 +180,14 @@ nist_search  source=C:/data/sample.mzML               retentionTimeMin=15.9459  
 nist_search  source=C:/out/spectrum_rt15.9459min.csv  spectrumType=ei
 nist_search  source=C:/out/run.mzML                   retentionTimeMin=12.34    spectrumType=msms  msLevel=2
 
-nist_hits    resultPath=C:/out/nist/logs/r20260101-120000.SRCRESLT.txt
+nist_hits    resultPath=C:/out/dsh-nist/logs/r20260101-120000.SRCRESLT.txt
 ```
 
 `nist_search` 的主要参数：
 
 | 参数 | 说明 |
 |---|---|
-| `source` | 输入文件绝对路径：mzML，或 `mz,intensity` 两列的峰表 CSV。按**文件内容**识别格式，不看扩展名 |
+| `source` | mzML，或 `mz,intensity` 两列的峰表 CSV。按**文件内容**识别格式，不看扩展名。**请写绝对路径**：传相对路径不会报错，而是按 worker 的工作目录（`<本仓库目录>/python`）去找，找不到时的错误里也不说它找过哪里 |
 | `spectrumType` | `ei`（默认）或 `msms` |
 | `retentionTimeMin` | 保留时间（分钟）；mzML 必需，峰表 CSV 忽略 |
 | `mode` | `nearest`（默认，最近一张谱）、`apex`（窗口内最强的一张）、`window`（窗口内所有谱合并）；峰表 CSV 只支持 `nearest`。**窗口跨越多个 MS 级数时会被拒绝**（见下） |
@@ -199,9 +215,9 @@ nist_hits    resultPath=C:/out/nist/logs/r20260101-120000.SRCRESLT.txt
 - **"无法理解的命中行"与"没有命中"是两件不同的事**：结果文件里有本工具不认识的命中行时，工具标题与报告都会
   明说"有 N 行未被理解、命中可能丢失"，**不会**说成"库中没有该化合物"，并指向归档的原始结果供人工核对。
 - 想要的保留时间离最近一张谱超过 1 分钟时，会给出警告（通常意味着选错了 run 或时间点）。
-- 单张谱超过 `peakBudgetBytes`（默认约 140 KB）时，插件会按强度裁掉最弱的峰，并在报告里写明裁了多少。
-  裁剪在**一次遍历**内决定（早先的逐峰试渲染版本要跑满 worker 的
-  900 秒请求上限才被杀掉）。
+- 单张谱超过 `peakBudgetBytes`（默认 140000 字节）时，插件会按强度裁掉最弱的峰，并在报告里写明裁了多少。
+  裁剪在**一次遍历**内决定，不随峰数反复重渲染（早先的逐峰试渲染版本会让一张几十万峰的谱跑满 worker
+  的请求上限才被杀掉）。量级与依据见 `python/nist_reader/msp.py` 里 `_normalize_peaks` 的 docstring。
 - **检索结束后进程一定被停止，且会等到退出被观测到**：超时、没有结果文件、成功三条出口都走同一个
   终止路径。残留一个 `nistms.exe` 会让后续每一次检索都被预检的并发检查拒绝。
 - **取消调用会真的停掉检索**：取消后**一个轮询周期（400 ms）内**抛 `ABORTED`，停掉本次启动的 NIST 实例，
@@ -212,6 +228,9 @@ nist_hits    resultPath=C:/out/nist/logs/r20260101-120000.SRCRESLT.txt
   快照记的是**实际生效的值**（不只是显式传的那些）：`mode` / `windowMin` / `merge` / `mergeTolerance` /
   `mzMin` / `mzMax` / `minIntensity` / `minRelativePercent` / `peakBudgetBytes` / `name` 全部落在第 3 节，
   未给的记其默认值、未设上限的记 `null`。两个只差一个参数的检索，**快照必然不同**。
+  其中两项**当前没有对外开关**，快照里恒为默认值：`merge` 恒为 `sum`（`window` 只按强度**相加**合并，
+  这一点与 `dsh-ms` 的 `ms_spectrum` 不同，后者可按 `mean` 合并），`name` 恒为按"文件名 + RT + 级数"
+  生成的查询名（级数无法确定时写 `MS?`）。
 - **上一轮的残留标记不会被"尽力删除"糊过去**：每次检索前必须先清掉 `SRCREADY.TXT` 与 `SRCRESLT.TXT`。
   清不掉（别的进程占着、权限不足、路径不是预期的文件）就以 `STALE_MARKER` **拒绝开跑**，并告诉你清哪个文件——
   否则上一轮的命中会被当成这一轮的。清理只在**开跑之前**是硬条件；跑完之后的清理是尽力而为。
@@ -237,6 +256,9 @@ nist_hits    resultPath=C:/out/nist/logs/r20260101-120000.SRCRESLT.txt
 | 参数快照 | `logs/<run>.snapshot.json` |
 | NIST 原始结果（归档） | `logs/<run>.SRCRESLT.txt` |
 
+`nist_hits` 只写其中两样：命中表与报告。它**不写快照文件**（那份快照只出现在报告的参数快照一节里），
+也没有原始结果归档——它读的就是你交给它的那份结果文件。
+
 每次检索结束后，运行副本里的瞬态文件（定位文件、完成信号、结果文件）会被清掉；NIST 自己的状态文件
 （`.HLM`、`.WRN`、数据库表）保持不动，原始结果在清理前已归档到上面最后一行的位置。
 
@@ -246,27 +268,47 @@ nist_hits    resultPath=C:/out/nist/logs/r20260101-120000.SRCRESLT.txt
 
 ## 已知限制
 
-- **一次只跑一个检索**：NIST 的工作目录是单例、文件名固定。插件用独占锁把整条
-  准备 → 检索 → 收尾序列串行化，并发的第二个检索会排队等待，而不是互相覆盖。
+- **一次只跑一个检索**：NIST 的工作目录是单例、文件名固定，所以插件把整条"准备 → 检索 → 收尾"序列
+  串行化，第二个检索会排队等待而不是互相覆盖。但这个锁**只在同一个插件进程内有效**：两个 `dsh` 进程
+  （例如 `dsh web` 与一次 CLI 运行）各有各的队列，它们之间唯一的保护是检索前用 `tasklist` 做的一次探测
+  ——那是一次"先看后做"，两边都可能先看到"没有实例在跑"。**同一个运行副本不要同时交给两个进程用。**
 - **需要桌面会话**：`nistms.exe` 是 GUI 程序，没有桌面上下文时导入与检索会失败。
+- **只在 Windows 上可用**：并发探测用 `tasklist`，副本的工作目录上下文读 `WIN.INI`，检索本体是
+  `nistms.exe`。其他平台上没有可用的路径（见"准备清单"第 1 条）。
 - **只支持 `ei` 与 `msms` 两种档位**，且每次调用只针对一个档位。
 - **只做谱图检索**：按名称 / 分子式 / CAS 检索库属于 NIST GUI 的强项，本插件不做。
 - **检索期间机器上不能有另一个 NIST 实例**：运行中的实例会吞掉新的启动参数并让新进程立刻退出，
   预检会检测并拒绝。
 - **`nistms$.exe` 不可用**：它只是个启动器，不含自动化实现。
+- **工具描述、schema 与代码注释用英文，报告正文用中文；Python 侧产生的警告条目也是英文**，
+  所以中文报告里会混有英文警告。工具描述面向模型（英文更准），警告文本当前未中文化——
+  它们不参与任何判据，只影响阅读。
 
 ## 开发与测试
 
 ```powershell
-# Python：单元测试（全部数据都在仓库内，任何机器上结果一致）
+# Python：单元测试
 & .\.venv\Scripts\python.exe -W ignore::ResourceWarning -m unittest discover -s tests\python -p "test_*.py"
 
 # Node：插件层测试（用注入的 spawn 与临时运行副本，不启动 NIST）
 node tests\plugin.test.mjs
 
-# 一次性环境检查（等价于 nist_check 工具，供脚本调用）
-& .\.venv\Scripts\python.exe -m nist_bridge --preflight     # 读 DSH_NIST_* 环境变量
+# 一次性环境检查（与 nist_check 同一套检查，供脚本调用）
+$env:PYTHONPATH = "$PWD\python"   # nist_bridge 在 python\ 下，venv 里没有把它装进去
+& .\.venv\Scripts\python.exe -m nist_bridge --preflight
 ```
+
+**Python 套件不是"任何机器上都等价"的**：只要机器上找不到一份真实转换产物，取谱层（mzML 后端）的用例
+就整体 skip——本机当前 **110 项、其中 23 项 skip**（两类原因分别是 `no real mzML run found` 与
+`no real mzML fixture available`）。**skip 不等于通过**，所谓"全绿"在这 23 项上是空的。要覆盖 mzML
+路径，按下面的 `DSH_NIST_REAL_DATA` 指一份真数据；也请用 `.venv` 里的解释器跑——`package.json` 的
+`test:python` 用的是 PATH 上的 `python`（本机实测那个解释器没有 `pymzML`），真数据到位后那些用例
+照样会 skip。
+
+`--preflight` 与工具 `nist_check` 用的是同一套检查，但少了工具层独有的两项：它不带 `WIN.INI` 的
+上下文行，也拿不到插件层那次权威的"运行副本可写"探测（此时可写性只会给 WARN）。它读 4 个环境变量：
+`DSH_NIST_DEST`（运行副本目录）、`DSH_NIST_PROFILE`（`ei` / `msms`）、`DSH_NIST_HITS`（命中数）、
+`DSH_NIST_LIBS`（库目录，按路径分隔符分隔）。
 
 `tests/fixtures/` 里是**合成的** NIST 结果文件样本：格式与 NIST 实际输出一致（含 `CAS:0`、
 名字带逗号与结尾横线、多库来源、RI、无命中行等边界），但化合物名是编造的。这样解析器得到同等强度
@@ -280,12 +322,15 @@ $env:DSH_NIST_REAL_RT   = '15.9459'    # 该 run 里你要选的那张谱的保�
 ```
 
 `tests/acceptance.mjs` 是**运维用的端到端验收**，不是可移植测试：它需要一个真实的 NIST 安装并会
-写运行副本。用环境变量配置：
+写运行副本、把产物写在 `<本仓库目录>\scratch\acceptance\`（已被 `.gitignore` 排除）。用环境变量配置：
 
 ```powershell
 $env:DSH_NIST_RUNTIME = '<运行副本目录>'
 $env:DSH_NIST_SAMPLE  = '<要检索的峰表 CSV 或 mzML>'
-$env:DSH_NIST_RT      = '15.9459'      # mzML 输入时必填
+$env:DSH_NIST_RT      = '15.9459'       # mzML 输入时必填
+$env:DSH_NIST_TYPE    = 'ei'            # 可选：'ei'（默认）或 'msms'
+$env:DSH_NIST_LIBS    = '<库A;库B>'      # 可选：要核对的库目录，默认取安装目录下的 mainlib、replib
+$env:DSH_NIST_INSTALL = '<未改动的安装目录>'   # 可选：结尾核对它有没有被污染，默认取副本的上一级
 node tests\acceptance.mjs
 ```
 
@@ -300,4 +345,5 @@ node tests\acceptance.mjs
 
 - 不要提交 `nistms.exe` / DLL、库文件（`.dbu` / `.inu` / `.sdb`）、或任何导出的 MSP / SDF。
 - 运行副本（程序文件的拷贝）由使用者在自己机器上生成，**不入库、不分发**。
-- `.gitignore` 已排除 `.venv/`、`node_modules/`、`scratch/` 与导出的库内容。
+- `.gitignore` 已排除 `.venv/`、`node_modules/`、`output/`、`scratch/`、`__pycache__/` 与导出的库内容
+  （`exports/`、`*.msp.bak`）。`output/` 那一条只在部署把 `outputDir` 钉回仓库内时才起作用。

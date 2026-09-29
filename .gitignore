@@ -2,11 +2,13 @@
 .venv/
 
 # Plugin output. Query files, hit CSVs, reports and logs go under the calling session's
-# workspace by default (<workspace>/output/dsh-nist), outside this repo. These entries matter
-# only when a deployment pins `outputDir` back into the checkout; `output_nist/` is the
-# pre-unification name and is kept so an old local directory cannot slip into a commit.
+# workspace by default (<workspace>/output/dsh-nist), outside this repo. This entry matters
+# only when a deployment pins `outputDir` back into the checkout.
+#
+# The pre-unification name (`output_nist/`) was removed after the old tree was deleted: with
+# the migration finished there is nothing left under an old name, and a directory that
+# reappears now is one somebody created on purpose.
 output/
-output_nist/
 
 # Never commit anything derived from the NIST libraries. The libraries are
 # licensed content and this plugin only ever reads them in place.
