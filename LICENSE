@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2026 dsh-nist contributors
+Copyright (c) 2026 Marvin-3001
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,12 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-This license covers the source code in this repository only. It does NOT cover
-the NIST/EPA/NIH Mass Spectral Library, the NIST MS Search program, or any data
-derived from them. Those are commercial products licensed by NIST (U.S.
-National Institute of Standards and Technology) and are not distributed here.
-This software only drives a NIST installation that the user has obtained and
-licensed; it never bundles or redistributes NIST content.

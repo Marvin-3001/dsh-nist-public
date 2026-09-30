@@ -1,6 +1,6 @@
 """Line-delimited JSON worker for the NIST tools.
 
-Protocol, identical to the sibling ``dsh-ms`` bridge so one mental model covers both:
+Protocol: one request per line, one response per line, both JSON:
 
     request   {"id": <number>, "op": "<name>", "args": {...}}
     response  {"id": <number>, "ok": true,  "value": {...}}

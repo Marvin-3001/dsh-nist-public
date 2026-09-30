@@ -1,12 +1,10 @@
 """Turning an input file into the one spectrum that goes to NIST.
 
-Two input shapes are accepted, both of which the sibling ``dsh-ms`` plugin already
-produces:
+Two input shapes are accepted:
 
-* an **mzML** file (vendor raw data converted by ``ms_convert``), read here directly
-  because a Tandem search needs the precursor m/z and ``dsh-ms``'s reader does not
-  extract it;
-* a **peak CSV** with ``mz,intensity`` columns, as written by ``ms_spectrum``.
+* an **mzML** file (vendor raw data converted to indexed mzML), read here directly because
+  a Tandem search needs the precursor m/z, which a peak export does not carry;
+* a **peak CSV** with ``mz,intensity`` columns, holding the one spectrum to search.
 
 Everything except the mzML backend is pure standard library, so the selection and
 merging rules are unit-testable without pymzML installed.
@@ -135,12 +133,12 @@ def detect_kind(path: pathlib.Path) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# Peak CSV (the dsh-ms ms_spectrum product)
+# Peak CSV (two columns: mz, intensity)
 # --------------------------------------------------------------------------- #
 
 
 def read_peak_csv(path: pathlib.Path) -> Spectrum:
-    """Read a two-column peak CSV written by dsh-ms."""
+    """Read a two-column peak CSV."""
 
     mz: list[float] = []
     intensity: list[float] = []
@@ -177,7 +175,7 @@ def read_peak_csv(path: pathlib.Path) -> Spectrum:
 
 
 def _rt_from_name(path: pathlib.Path) -> float | None:
-    """Recover the retention time dsh-ms encodes in a spectrum CSV filename."""
+    """Recover the retention time encoded in a spectrum CSV filename."""
 
     match = re.search(r"rt([0-9]+(?:\.[0-9]+)?)min", path.name, re.IGNORECASE)
     return float(match.group(1)) if match else None
@@ -350,11 +348,10 @@ def build_scan_index(path: pathlib.Path) -> tuple[ScanIndex, Any]:
 def _read_peaks(spectrum: Any) -> tuple[list[float], list[float]]:
     """Peaks of one pymzml spectrum as plain lists.
 
-    Uses the ``mz`` / ``i`` array accessors, which is what the sibling ``dsh-ms``
-    plugin reads. Going through ``spectrum.peaks(...)`` instead returned a different
-    peak list for the same scan (179 vs 152 peaks on the reference file), and two
-    plugins that disagree about a spectrum's peaks is a defect waiting to be
-    blamed on the search.
+    Uses the ``mz`` / ``i`` array accessors. Going through ``spectrum.peaks(...)`` instead
+    returned a different peak list for the same scan (179 vs 152 peaks on a reference
+    file), and two readers that disagree about a spectrum's peaks is a defect waiting to
+    be blamed on the search.
     """
 
     mz_values = getattr(spectrum, "mz", None)

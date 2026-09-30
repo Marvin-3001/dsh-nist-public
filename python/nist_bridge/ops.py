@@ -11,8 +11,8 @@ The split between this module and the Node layer is deliberate and load-bearing:
 
 The reason is measured, not stylistic: a Python child process does not inherit an
 elevated token, so it can be denied a write that the plugin as a whole is allowed
-to make (see ``本地验证记录`` §8.5). Keeping the outside-the-
-workspace writes in Node means an operation never half-fails on permissions.
+to make. Keeping the outside-the-workspace writes in Node means an operation never
+half-fails on permissions.
 
 Every operation takes and returns plain JSON-able data. Errors are raised as
 ``OpError`` so the protocol layer can report a stable code.
@@ -196,7 +196,7 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
     # (measured: an MS1 scan submitted with an explicit precursorMz came back as
     # `Match 0 / Prob 50%`, with no warning). Refuse, and say how to fix it. A peak CSV
     # records no level at all — that cannot be verified, so it warns instead of failing
-    # (AGENTS.md §2: 无法验证报 WARN，违反不变量才报 FAIL).
+    # (an unverifiable level warns; a known-wrong one is refused).
     if spectrum_type == "msms":
         if selected.ms_level is None:
             warnings.append(

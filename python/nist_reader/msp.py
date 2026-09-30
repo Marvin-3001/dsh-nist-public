@@ -99,9 +99,9 @@ def _normalize_peaks(
     render. Dropping a peak can only *lower* the precision the list needs, never
     raise it, so the size measured with the full list's precision is an upper
     bound on the size of any subset of it; cutting down to that bound and then
-    confirming with the real renderer is sufficient. Measured on a large
-    spectrum at the default budget: ~1 s here, against >900 s for the per-peak
-    loop this replaced (which made the worker hit its request deadline).
+    confirming with the real renderer is sufficient. On a large peak list at the
+    default budget the one-pass trim stays fast; the per-peak loop it replaced
+    could make the worker hit its request deadline.
     """
 
     cleaned: list[tuple[float, float]] = []

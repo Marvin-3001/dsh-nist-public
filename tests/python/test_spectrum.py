@@ -5,15 +5,15 @@ merge rules are covered on any machine. The mzML paths additionally need pymzML 
 real converted file, as the pair
 
     <name>.mzML
-    <name>/spectrum_rt<retention>min.csv
+    <name>_<digest>/spectrum_rt<retention>min_<mode>_<digest>.csv
 
-point ``DSH_NIST_REAL_DATA`` at the mzML to choose one explicitly; when the variable is
-unset the workspace's own ``output/dsh-ms`` is searched instead (falling back to the
-pre-unification ``output``), so the mzML cases run by default wherever a converted
-run exists. Only a workspace with no converted run at all
-skips them, and the skip says which paths were tried rather than staying silent: an
-mzML backend that is never exercised is how a position-vs-id defect survived here
-unnoticed.
+``DSH_NIST_REAL_DATA`` points at the mzML and ``DSH_NIST_REAL_RT`` at the retention time
+to select; the peak CSV is then looked up among that file's derived run directories.
+When the variable is unset the workspace's own ``output/`` root is searched instead, so
+the mzML cases run by default wherever a converted run exists. A machine with no
+converted run at all skips them, and the skip says what was looked for rather than
+staying silent: an mzML backend that is never exercised is how a position-vs-id defect
+survived here unnoticed.
 """
 
 from __future__ import annotations
@@ -29,56 +29,92 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "python"))
 from nist_reader import spectrum as spec  # noqa: E402
 
 
+def _run_dirs(mzml: pathlib.Path) -> list[pathlib.Path]:
+    """The directories holding a converted file's derived CSVs.
+
+    A run directory is named after the mzML's stem, with a path digest appended by
+    later converter versions, so the match is by prefix: an exact name match quietly
+    found nothing once the digests were added.
+    """
+
+    return [
+        item
+        for item in sorted(mzml.parent.iterdir())
+        if item.is_dir() and item.name.startswith(mzml.stem)
+    ]
+
+
+def _usable_csvs(mzml: pathlib.Path) -> list[tuple[float, pathlib.Path]]:
+    """The peak CSVs belonging to `mzml`, as (retention time, path).
+
+    A CSV is named after the retention time it was exported at, followed by the
+    selection mode and a query signature, so the retention time is read out of the name
+    and the rest is matched loosely. Requiring the name to end in ``min.csv`` only ever
+    matched files written before the signature existed, and a search that finds nothing
+    cannot be told apart from a machine that never converted anything.
+    """
+
+    usable: list[tuple[float, pathlib.Path]] = []
+    for run_dir in _run_dirs(mzml):
+        for csv_path in sorted(run_dir.glob("spectrum_rt*min*.csv")):
+            match = re.search(r"rt([0-9]+(?:\.[0-9]+)?)min", csv_path.name)
+            if match:
+                usable.append((float(match.group(1)), csv_path))
+    return usable
+
+
+def _csv_nearest(mzml: pathlib.Path, retention: float) -> pathlib.Path | None:
+    """The CSV of `mzml` closest to `retention`, if one is within a scan cycle.
+
+    Returns None rather than the closest file when nothing is close enough: pairing a
+    spectrum with a CSV exported at a different retention time would make the
+    CSV-versus-mzML comparison below assert on two different scans.
+    """
+
+    candidates = _usable_csvs(mzml)
+    if not candidates:
+        return None
+    distance, csv_path = min(
+        ((abs(candidate_rt - retention), path) for candidate_rt, path in candidates),
+        key=lambda item: (item[0], str(item[1])),
+    )
+    return csv_path if distance <= 0.02 else None
+
+
 def _repository_fallback() -> tuple[pathlib.Path, pathlib.Path, float] | None:
-    """Find a real converted run sitting beside the checkout.
+    """Find a converted run sitting beside the checkout.
 
-    ``DSH_NIST_REAL_DATA`` remains the documented way to point the suite at a run,
-    but a gate that is *silent* when it is unset is how the mzML backend went
-    untested for so long: every mzML case skipped and the suite stayed green. So
-    when the variable is absent, the workspace's own ``output/dsh-ms`` is searched
-    — which is where ``dsh-ms`` writes — plus the pre-unification ``output``
-    that an older workspace still holds. A missing file is reported as a skip that
-    says so, never as a pass.
+    ``DSH_NIST_REAL_DATA`` is the documented way to point the suite at a run, but a gate
+    that is *silent* when it is unset is how the mzML backend went untested for so long:
+    every mzML case skipped and the suite stayed green. So when the variable is absent,
+    the ``output/`` roots beside the checkout are searched for a converted file that has
+    a derived peak CSV on disk. A machine with no converted run reports a skip that says
+    so, never a pass.
 
-    Candidates are ranked by the distinct ms levels they actually contain, and the
-    retention time is taken from a peak CSV that exists on disk, because the cases
-    below assert on both MS1 and MS2 selections and a run holding one level cannot
+    Candidates are ranked by the distinct ms levels they actually contain, then by the
+    number of usable retention times, then by the smallest file (a fast test): the cases
+    below assert on both MS1 and MS2 selections, and a run holding one level cannot
     drive all of them.
     """
 
     tests_dir = pathlib.Path(__file__).resolve().parent
     best: tuple[tuple[int, int, int], pathlib.Path, pathlib.Path, float] | None = None
     for root in (tests_dir, *tests_dir.parents[:4]):
-        # `output/dsh-ms` is where `dsh-ms` writes now; `output` is the pre-unification
-        # location, still populated in a workspace that has not been re-run since. Both are
-        # searched on purpose: an old run is still a real run, and silently skipping the mzML
-        # cases is how this backend went untested before.
-        for output_dir in (root / "output" / "dsh-ms", root / "output"):
+        # `output/` is the root a workspace's artifacts live under, each producer in a
+        # directory of its own; the suite only needs a converted mzML with its CSV.
+        for output_dir in sorted(root.glob("output/*")):
             if not output_dir.is_dir():
                 continue
             for mzml in sorted(output_dir.glob("*.mzML")):
-                # The derived directory is `<stem>` before the query-signature change and
-                # `<stem>_<path digest>` after it, so match by prefix. An exact name match
-                # quietly found nothing once the digests were added.
-                run_dirs = [
-                    item
-                    for item in sorted(output_dir.iterdir())
-                    if item.is_dir() and item.name.startswith(mzml.stem)
-                ]
-                for run_dir in run_dirs:
-                    usable: list[tuple[float, pathlib.Path]] = []
-                    for csv_path in sorted(run_dir.glob("spectrum_rt*min.csv")):
-                        match = re.search(r"rt([0-9]+(?:\.[0-9]+)?)min", csv_path.name)
-                        if match:
-                            usable.append((float(match.group(1)), csv_path))
-                    if not usable:
-                        continue
-                    retention, csv_path = min(usable)
-                    # Rank by: most distinct ms levels, then most usable retention times,
-                    # then the smallest file (a fast test).
-                    rank = (-len(_distinct_ms_levels(mzml)), -len(usable), mzml.stat().st_size)
-                    if best is None or rank < best[0]:
-                        best = (rank, mzml, csv_path, retention)
+                usable = _usable_csvs(mzml)
+                if not usable:
+                    continue
+                retention, csv_path = min(
+                    usable, key=lambda item: (item[0], str(item[1])),
+                )
+                rank = (-len(_distinct_ms_levels(mzml)), -len(usable), mzml.stat().st_size)
+                if best is None or rank < best[0]:
+                    best = (rank, mzml, csv_path, retention)
 
     if best is None:
         return None
@@ -116,8 +152,9 @@ def _distinct_ms_levels(path: pathlib.Path) -> set[int]:
 def _real_data_paths() -> tuple[pathlib.Path, pathlib.Path, float] | None:
     """The real-data pair, from ``DSH_NIST_REAL_DATA`` or from the workspace.
 
-    The variable points at the mzML file; the peak CSV is expected beside it in a
-    directory named after the run, as ``dsh-ms`` writes it.
+    The variable points at the mzML file and ``DSH_NIST_REAL_RT`` at the retention time;
+    the peak CSV is looked up among that file's run directories. A missing CSV does not
+    disqualify the mzML: the cases that need the CSV report that themselves.
     """
 
     configured = os.environ.get("DSH_NIST_REAL_DATA", "").strip()
@@ -127,7 +164,9 @@ def _real_data_paths() -> tuple[pathlib.Path, pathlib.Path, float] | None:
     if not mzml.exists():
         return None
     retention = float(os.environ.get("DSH_NIST_REAL_RT", "0"))
-    csv_path = mzml.with_suffix("") / f"spectrum_rt{retention:g}min.csv"
+    csv_path = _csv_nearest(mzml, retention)
+    if csv_path is None:
+        csv_path = mzml.with_suffix("") / f"spectrum_rt{retention:g}min.csv"
     return mzml, csv_path, retention
 
 
@@ -280,8 +319,9 @@ class IndexTests(unittest.TestCase):
 
 @unittest.skipUnless(
     _real_mzml_ready(),
-    "no real mzML run found (set DSH_NIST_REAL_DATA); looked for output/dsh-ms/*.mzML "
-    "and output/*.mzML",
+    "no real mzML run found (set DSH_NIST_REAL_DATA, plus DSH_NIST_REAL_RT for the "
+    "retention time); looked for a converted mzML with a derived peak CSV beside it "
+    "under each output/*/ directory next to the checkout",
 )
 class RealMzmlTests(unittest.TestCase):
     """The mzML backend, against a real converted run.
@@ -439,12 +479,11 @@ class RealMzmlTests(unittest.TestCase):
     def test_csv_and_mzml_agree_on_the_same_spectrum(self):
         if REAL_CSV is None or not REAL_CSV.exists():
             self.skipTest(f"peak CSV missing: {REAL_CSV}")
-        # The pair written by dsh-ms is named after the MS2 scan it exported, so the
-        # comparison has to be against that scan. Peak *counts* are deliberately not
-        # compared: the export is the vendor peek list under its own budget, while
-        # `select_spectrum` reads the raw arrays, so equal counts would be a
-        # coincidence and an unequal count says nothing about either reader. The
-        # shared invariant is which peak is strongest and where.
+        # The pair is named after the MS2 scan it exported, so the comparison has to be
+        # against that scan. Peak *counts* are deliberately not compared: the export is
+        # the vendor peak list under its own budget, while `select_spectrum` reads the raw
+        # arrays, so equal counts would be a coincidence and an unequal count says nothing
+        # about either reader. The shared invariant is which peak is strongest and where.
         from_csv = spec.select_spectrum(REAL_CSV)
         from_mzml = spec.select_spectrum(
             REAL_MZML, retention_time_min=REAL_RT, ms_level=2, mode="nearest",

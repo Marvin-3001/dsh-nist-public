@@ -182,7 +182,7 @@ test('composition rejects the launcher executable by name, with the reason', () 
     writeFileSync(launcher, '')
     assert.throws(
       () => apply(makeContext().ctx, { ...makeConfig(runtime), programPath: launcher }),
-      /launcher containing none of the automation code/,
+      /launcher for the single-instance/,
     )
   } finally {
     runtime.cleanup()

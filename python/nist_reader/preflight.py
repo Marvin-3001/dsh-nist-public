@@ -1,7 +1,7 @@
 """Preflight: is this machine able to run the search we are about to request?
 
-Every check here exists because of something that actually failed during the POC
-(see ``本地验证记录``). The important ones:
+Every check here exists because of something that actually failed against a real
+installation. The important ones:
 
 * **Profile agreement.** A Tandem profile searching a nominal-mass EI spectrum
   returns ``*No Hits found*`` for every input, including benzene, with no error
@@ -10,8 +10,9 @@ Every check here exists because of something that actually failed during the POC
 * **Automatic Search On.** With it off, spectra are imported and never searched:
   the result file is simply never written, which presents as a timeout.
 * **Result-file location.** The automation reads and writes in the *program*
-  directory, not the ``WorkDir32`` directory the manual names. A wrong assumption
-  here looks like a silent hang.
+  directory — the folder holding ``nistms.exe``. NIST's own interface note for
+  third-party data systems requires the first locator file to sit in that folder.
+  A wrong assumption here looks like a silent hang.
 * **Hit ceiling.** The report cannot contain more hits than "Number of Hits to
   Print" allows, and the default is 2.
 
@@ -40,9 +41,9 @@ PROFILE_SIGNATURES: dict[str, dict[str, str]] = {
 #: will actually open.
 DEFAULT_INI_NAME = "nistms.ini"
 
-#: Files the automation needs in the program directory. nistms.exe holds the
-#: automation implementation; nistms$.exe is a 40 KB launcher with none of these
-#: strings and must not be used.
+#: Files the automation needs in the program directory. nistms.exe is the program: it
+#: carries the automation implementation this plugin drives. nistms$.exe is a 40 KB
+#: launcher for the single-instance hand-off, which this plugin does not use.
 REQUIRED_FILES = ("nistms.exe", "nistms.ini", "nistms32.dll", "nistcmn.dll")
 
 #: Library marker: every NIST library directory carries a signature file.
@@ -200,8 +201,9 @@ def check_workdir_location(
 ) -> None:
     """The runtime directory must be the directory the program lives in.
 
-    The automation reads ``AUTOIMP.MSD`` from the **program directory** (measured, not
-    documented — see ``lib/runner.js`` rule 1), and the process is started with
+    The automation reads ``AUTOIMP.MSD`` from the **program directory**: NIST's interface
+    note for third-party data systems requires the first locator file to sit in the folder
+    holding the program, and a real installation confirmed it. The process is started with
     ``cwd=work_dir``. A workDir anywhere else writes the locator where nothing reads it and
     the search waits out its whole timeout; pointed at the real installation it would also
     write into a directory this plugin must treat as read-only. Both failures are silent,
@@ -269,8 +271,9 @@ def check_program(program_path: pathlib.Path, report: PreflightReport) -> None:
     if program_path.name.lower() == "nistms$.exe":
         report.add(
             "program", CheckStatus.FAIL,
-            "programPath points at nistms$.exe, which is a launcher with no automation code",
-            "use nistms.exe; nistms$.exe contains none of the AUTOIMP/SRCREADY strings",
+            "programPath points at nistms$.exe, a launcher for the single-instance hand-off",
+            "use nistms.exe: the automation implementation this plugin drives lives there, "
+            "and this plugin stages its own locator files instead of handing off",
         )
         return
 

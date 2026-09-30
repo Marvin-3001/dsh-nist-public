@@ -20,8 +20,9 @@
 #
 # `programPath` and `workDir` must point at a runtime COPY of the NIST program
 # directory, never at the installation: the automation writes its locator and result
-# files into the program directory. `nistms$.exe` is rejected by name — it is a
-# launcher containing none of the automation code.
+# files into the program directory. `nistms$.exe` is rejected by name: it is a launcher
+# for the single-instance hand-off to an already-running instance, while the automation
+# implementation this plugin drives lives in `nistms.exe`, which is what it starts.
 #
 # A patch replaces this whole `config` block, so a deployment that overrides the
 # row must restate every key it still wants.
@@ -53,11 +54,11 @@
         # the NIST MS Search Automation tab, which preflight checks.
         topN: 10
         # outputDir is deliberately NOT pinned: the tool layer defaults it to
-        # <session workspace>/output/dsh-nist — the unified layout shared with dsh-ms and
-        # dsh-gate, each under its own name in the workspace's output/ root. If you do pin it,
-        # pin it at THAT level (`<somewhere>/output/dsh-nist`), never at the shared `output/`
-        # root: the value you give IS this plugin's artifact root, and the root would drop the
-        # plugin name and mix these files with the other two plugins'.
+        # <session workspace>/output/dsh-nist — one producer's directory under the workspace's
+        # output/ root, where every other producer keeps a directory of its own. If you do pin
+        # it, pin it at THAT level (`<somewhere>/output/dsh-nist`), never at the shared
+        # `output/` root: the value you give IS this plugin's artifact root, and pinning the
+        # root instead would drop the plugin name and mix these files with everything else's.
         #
         # Declared so the intent is visible, but NOT implemented: the plugin never
         # modifies the NIST profile. lib/index.js logs a notice when it is true.

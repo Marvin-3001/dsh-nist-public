@@ -1,7 +1,6 @@
 """Parser for the file NIST MS Search writes when it finishes an automated search.
 
-The format is not documented; it was recovered from real runs (see
-``本地验证记录`` §8.9). A hit line looks like::
+The format is not documented; it was recovered from real runs. A hit line looks like::
 
     Hit 1  : <<Example compound>>;<<C5H2Cl3N>>; MF: 800; RMF: 850; \
 Prob: 55.50; CAS:888-88-0; Mw: 181; Lib: <<mainlib>>; Id: 12345; RI: 123456.

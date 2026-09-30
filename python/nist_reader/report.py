@@ -1,6 +1,6 @@
 """The two deliverables of a search: a complete hit table and a readable report.
 
-Splitting them follows the sibling ``dsh-ms`` convention — the full table goes to
+Splitting them is deliberate: the full table goes to
 disk and only a bounded summary is rendered into the conversation. The report also
 carries a **parameter snapshot**, without which a result cannot be explained or
 reproduced: the same spectrum searched against a different profile, library set or

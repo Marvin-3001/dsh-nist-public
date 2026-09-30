@@ -4,10 +4,6 @@
 # Plugin output. Query files, hit CSVs, reports and logs go under the calling session's
 # workspace by default (<workspace>/output/dsh-nist), outside this repo. This entry matters
 # only when a deployment pins `outputDir` back into the checkout.
-#
-# The pre-unification name (`output_nist/`) was removed after the old tree was deleted: with
-# the migration finished there is nothing left under an old name, and a directory that
-# reappears now is one somebody created on purpose.
 output/
 
 # Never commit anything derived from the NIST libraries. The libraries are
@@ -15,13 +11,22 @@ output/
 exports/
 *.msp.bak
 
-# Node
+# Node. node_modules/@deepseek-ai/* is a junction into the local harness install.
 node_modules/
+.pnpm-store/
 pnpm-lock.yaml
 
 # Python
 __pycache__/
 *.py[cod]
+*.egg-info/
+build/
+
+# Editor and OS
+.idea/
+.vscode/
+desktop.ini
+Thumbs.db
 
 # Local scratch used while developing against a real NIST installation.
 scratch/

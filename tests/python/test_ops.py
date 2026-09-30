@@ -8,8 +8,7 @@ pin the two decisions that were measured going wrong:
   (``Match 0 / Prob 50%``) because an explicit ``precursorMz`` satisfied the only guard;
 * a peak CSV's ms level was reported as ``1`` although a CSV records no level anywhere.
 
-A level that cannot be verified warns; a level that is known to be wrong is refused
-(AGENTS.md §2: 无法验证报 WARN，违反不变量才报 FAIL).
+A level that cannot be verified warns; a level that is known to be wrong is refused.
 """
 
 from __future__ import annotations

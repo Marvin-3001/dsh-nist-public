@@ -135,9 +135,8 @@ class CheckTests(unittest.TestCase):
         check = failed["workdir-location"]
         self.assertIn(str(elsewhere), check.detail)
         self.assertIn(str(self.h.program), check.detail)
-        # The fix has to name the right target, including the WorkDir32 mistake that
-        # the dsh-nist design note (workspace docs/dsh-nist/, outside this repo)
-        # records as the trap.
+        # The fix has to name the right target, including the WorkDir32 mistake the
+        # NIST manual invites.
         self.assertIn(str(self.h.program), check.fix)
         self.assertIn("WorkDir32", check.fix)
 

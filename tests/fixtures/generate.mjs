@@ -1,8 +1,7 @@
 // Synthetic NIST result-file fixtures.
 //
 // One fixture per shape the parser must handle, written in the exact format NIST
-// MS Search produces (see the dsh-nist design note 1.5, kept in the workspace's
-// docs/dsh-nist/, outside this repo). The compound names are invented on
+// MS Search produces (recovered from real runs). The compound names are invented on
 // purpose: this repository must not carry library-derived data, and a fixture that
 // reproduces the format's edge cases tests the parser just as well as a capture
 // would. If a real capture is ever needed, keep it out of the repository.
