@@ -78,19 +78,25 @@ class Harness:
         self.write_profile(ei=True, automatic=1, hits=10)
 
     def write_profile(self, *, ei: bool, automatic: int, hits: int, mode: str | None = None,
-                      search_type: str | None = None) -> None:
+                      search_type: str | None = None, libraries: list[str] | None = None,
+                      omit_libraries: bool = False) -> None:
         default_mode = "1" if ei else "2"
         default_type = "1" if ei else "6"
-        self.ini.write_text(
+        text = (
             "[MAIN]\n"
             f"Mode={mode if mode is not None else default_mode}\n"
             "\n"
             "[Search Options]\n"
             f"Automatic={automatic}\n"
             f"Hits to Print={hits}\n"
-            f"Type={search_type if search_type is not None else default_type}\n",
-            encoding="latin-1",
+            f"Type={search_type if search_type is not None else default_type}\n"
         )
+        if not omit_libraries:
+            names = ["mainlib", "replib"] if libraries is None else libraries
+            text += "[Libraries]\n" + "".join(
+                f"Library_{index}={name}\n" for index, name in enumerate(names)
+            )
+        self.ini.write_text(text, encoding="latin-1")
 
     def run(self, **overrides: object) -> preflight.PreflightReport:
         kwargs: dict[str, object] = {
@@ -323,6 +329,97 @@ class CheckTests(unittest.TestCase):
 
     def test_read_work_dir_handles_a_missing_file(self):
         self.assertIsNone(preflight.read_work_dir(self.h.root / "absent.ini"))
+
+
+class LibraryFactTests(unittest.TestCase):
+    """The two library facts, and the check that makes an empty selection visible.
+
+    They are recorded because NIST's own result file never says which libraries were in
+    play: without them, "the library had nothing" and "the search looked at the wrong
+    libraries" leave identical evidence.
+    """
+
+    def setUp(self):
+        self.h = Harness()
+
+    def tearDown(self):
+        self.h.cleanup()
+
+    def test_the_profile_records_the_libraries_the_ini_lists(self):
+        # `Order_n` lives in the same section and its values are not library names; the
+        # two series are not one-to-one, so the key pattern has to do the selecting.
+        self.h.write_profile(ei=True, automatic=1, hits=10, libraries=["alpha", "beta", "gamma"])
+        with self.h.ini.open("a", encoding="latin-1") as handle:
+            handle.write("Order_0=1 1\nOrder_1=2 1 2\n")
+        report = self.h.run()
+        self.assertEqual(
+            report.profile["LibrariesListedInProfile"], ["alpha", "beta", "gamma"],
+        )
+        check = next(c for c in report.checks if c.name == "libraries-selection")
+        self.assertEqual(check.status, preflight.CheckStatus.OK)
+        self.assertIn("3 libraries", check.detail)
+
+    def test_the_libraries_are_ordered_by_index_not_by_file_order(self):
+        self.h.write_profile(ei=True, automatic=1, hits=10, libraries=["first", "second", "third"])
+        text = self.h.ini.read_text(encoding="latin-1")
+        # Reverse the physical order: Library_2 before Library_0.
+        lines = text.splitlines()
+        head = [line for line in lines if not line.startswith("Library_")]
+        tail = ["Library_2=third", "Library_0=first", "Library_1=second"]
+        self.h.ini.write_text("\n".join(head + tail) + "\n", encoding="latin-1")
+        report = self.h.run()
+        self.assertEqual(report.profile["LibrariesListedInProfile"], ["first", "second", "third"])
+
+    def test_an_empty_library_selection_warns_and_records_an_empty_list(self):
+        # Present but empty is a fact ("lists none"), not "could not read it": it is
+        # recorded as [] so the two states stay distinguishable.
+        self.h.write_profile(ei=True, automatic=1, hits=10, libraries=[])
+        report = self.h.run()
+        self.assertEqual(report.profile["LibrariesListedInProfile"], [])
+        check = next(c for c in report.checks if c.name == "libraries-selection")
+        self.assertEqual(check.status, preflight.CheckStatus.WARN)
+        self.assertIn("lists no libraries", check.detail)
+        # A warning about an unmeasured consequence must not refuse the search.
+        self.assertTrue(report.ok, report.summary())
+
+    def test_a_profile_without_a_libraries_section_warns_and_records_nothing(self):
+        self.h.write_profile(ei=True, automatic=1, hits=10, omit_libraries=True)
+        report = self.h.run()
+        self.assertNotIn("LibrariesListedInProfile", report.profile)
+        check = next(c for c in report.checks if c.name == "libraries-selection")
+        self.assertEqual(check.status, preflight.CheckStatus.WARN)
+        self.assertIn("no [Libraries] section", check.detail)
+
+    def test_only_directories_with_the_library_marker_are_recorded(self):
+        good = self.h.root / "goodlib"
+        good.mkdir()
+        (good / preflight.LIBRARY_MARKER).write_text("sig", encoding="ascii")
+        empty = self.h.root / "not-a-library"
+        empty.mkdir()
+        report = self.h.run(library_dirs=[good, empty])
+        self.assertEqual(
+            report.profile["LibraryDirsVerifiedByPreflight"], [str(good)],
+            "a directory that failed verification must not be presented as verified",
+        )
+        self.assertFalse(report.ok, "a missing marker is still a hard failure")
+
+    def test_verified_directories_keep_the_configured_order(self):
+        second = self.h.root / "lib2"
+        second.mkdir()
+        (second / preflight.LIBRARY_MARKER).write_text("sig", encoding="ascii")
+        report = self.h.run(library_dirs=[self.h.library, second])
+        self.assertEqual(
+            report.profile["LibraryDirsVerifiedByPreflight"], [str(self.h.library), str(second)],
+        )
+
+    def test_both_library_facts_are_recorded_even_when_the_profile_mismatches(self):
+        # Under a profile mismatch the archive is exactly where a reader needs to know
+        # which libraries were in play, so neither fact may be conditional on agreement.
+        self.h.write_profile(ei=False, automatic=1, hits=10, libraries=["tandemlib"])
+        report = self.h.run()
+        self.assertFalse(report.ok)
+        self.assertEqual(report.profile["LibrariesListedInProfile"], ["tandemlib"])
+        self.assertEqual(report.profile["LibraryDirsVerifiedByPreflight"], [str(self.h.library)])
 
 
 if __name__ == "__main__":

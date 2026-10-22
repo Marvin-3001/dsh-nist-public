@@ -294,7 +294,10 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
         "mzDecimals": facts["mzDecimals"],
         "recordBytes": facts["recordBytes"],
         "requestedTopN": args.get("topN"),
-        "profile": args.get("profileSnapshot") or {},
+        # The profile is added by the tool layer (it is the preflight's report, and the
+        # preflight runs after this operation), so no placeholder is written here: a
+        # `{}` that is only sometimes overwritten is a silent-empty snapshot waiting to
+        # happen, not a default.
     }
 
     return {

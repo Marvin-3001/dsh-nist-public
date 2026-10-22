@@ -106,5 +106,42 @@ class SummaryTests(unittest.TestCase):
             self.assertIn(f"| {key} | {value} |", text)
 
 
+class SnapshotShapeTests(unittest.TestCase):
+    """The parameter section has to be checkable, not merely present."""
+
+    def test_a_nested_profile_is_rendered_as_one_row_per_key(self):
+        # The profile goes into the snapshot as one value; printing it as a dict literal
+        # puts every setting on one escaped line, which no reader can check. Each key
+        # gets its own row instead.
+        text = render(NO_HITS, snapshot={"profile": {"Mode": "1", "LibrariesListedInProfile": ["mainlib"]}})
+        self.assertIn("| profile.Mode | 1 |", text)
+        self.assertIn("| profile.LibrariesListedInProfile | ['mainlib'] |", text)
+        self.assertNotIn("{'Mode'", text)
+
+    def test_an_empty_profile_renders_as_a_dash(self):
+        text = render(NO_HITS, snapshot={"profile": {}})
+        self.assertIn("| profile | — |", text)
+
+    def test_a_list_value_is_rendered_as_a_list_literal(self):
+        # Arrays stay arrays: no separator can then be confused with the values.
+        text = render(NO_HITS, snapshot={"profile": {"LibraryDirsVerifiedByPreflight": ["a", "b"]}})
+        self.assertIn("| profile.LibraryDirsVerifiedByPreflight | ['a', 'b'] |", text)
+
+    def test_the_two_library_facts_are_explained_where_they_are_shown(self):
+        text = render(
+            NO_HITS,
+            snapshot={"profile": {
+                "LibrariesListedInProfile": ["mainlib"],
+                "LibraryDirsVerifiedByPreflight": ["a"],
+            }},
+        )
+        self.assertIn("LibrariesListedInProfile", text)
+        self.assertIn("不代表检索范围", text)
+
+    def test_the_note_is_absent_when_the_facts_are_absent(self):
+        text = render(NO_HITS, snapshot={"profile": {"Mode": "1"}})
+        self.assertNotIn("不代表检索范围", text)
+
+
 if __name__ == "__main__":
     unittest.main()

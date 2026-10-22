@@ -52,6 +52,11 @@ LIBRARY_MARKER = "LIBSIGN.MSD"
 _WORKDIR_RE = re.compile(r"^\s*WorkDir32\s*=\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
 _SECTION_RE = re.compile(r"^\s*\[(?P<name>[^\]]+)\]\s*$")
 
+#: Selection entries in ``[Libraries]``: ``Library_0``, ``Library_1``, … Matched by key
+#: rather than by "every non-empty value in the section", because the same section also
+#: holds ``Order_n`` entries whose values are not library names.
+_LIBRARY_KEY_RE = re.compile(r"^Library_(\d+)$", re.IGNORECASE)
+
 
 class CheckStatus:
     """Outcome of one check."""
@@ -73,8 +78,11 @@ class Check:
 @dataclass
 class PreflightReport:
     checks: list[Check] = field(default_factory=list)
-    #: Values read from the profile, echoed into the search report.
-    profile: dict[str, str] = field(default_factory=dict)
+    #: Facts about the profile this run used, echoed into the search snapshot and the
+    #: report's parameter section. A scalar stays a string so the table cell reads as
+    #: written; a fact that is genuinely a list stays a list, so no separator can be
+    #: confused with the values themselves (the two library facts are both lists).
+    profile: dict[str, str | list[str]] = field(default_factory=dict)
 
     @property
     def failures(self) -> list[Check]:
@@ -135,6 +143,25 @@ def parse_ini_sections(text: str) -> dict[str, dict[str, str]]:
         # match, so a later duplicate is not the effective value.
         sections[current].setdefault(key, value.strip())
     return sections
+
+
+def listed_libraries(section: dict[str, str]) -> list[str]:
+    """The ``Library_n`` names of a ``[Libraries]`` section, in index order.
+
+    Only what the profile *lists* is read here. Whether each library exists, and whether
+    NIST opens all of them, are different questions and are not answered by this value.
+    The same section also holds ``Order_n`` entries (values such as ``"1 1"``), which are
+    not library names; they are excluded by the key pattern, not by position, because the
+    two series are not one-to-one.
+    """
+
+    found: list[tuple[int, str]] = []
+    for key, value in section.items():
+        match = _LIBRARY_KEY_RE.match(key.strip())
+        name = value.strip()
+        if match and name:
+            found.append((int(match.group(1)), name))
+    return [name for _, name in sorted(found)]
 
 
 def read_work_dir(win_ini: pathlib.Path) -> str | None:
@@ -437,15 +464,50 @@ def check_profile(
     else:
         report.add("hit-ceiling", CheckStatus.OK, f"Hits to Print={allowed} covers topN={requested_hits}")
 
+    # Which libraries the profile lists. Recorded because NIST's own result file never
+    # says it: without this, "the library had nothing" and "the search never looked at
+    # the right library" produce the same empty hit table. Only the *listing* is read —
+    # whether these libraries exist, and whether NIST opens every one of them, are
+    # separate questions and are not answered here.
+    libraries = sections.get("Libraries")
+    if libraries is None:
+        report.add(
+            "libraries-selection", CheckStatus.WARN,
+            "the profile has no [Libraries] section, so the libraries it selects are unknown",
+            "point iniPath at a profile NIST itself wrote (settings_EI.INI / settings_MSMS.INI); "
+            "a hand-trimmed copy loses this section",
+        )
+    else:
+        listed = listed_libraries(libraries)
+        report.profile["LibrariesListedInProfile"] = listed
+        if listed:
+            report.add(
+                "libraries-selection", CheckStatus.OK,
+                f"the profile lists {len(listed)} libraries: {', '.join(listed)}",
+            )
+        else:
+            report.add(
+                "libraries-selection", CheckStatus.WARN,
+                "the profile lists no libraries: every Library_n entry in [Libraries] is empty",
+                f"select the libraries to search in NIST MS Search (Libraries dialog), or fill "
+                f"Library_0=... in '{ini_path}'",
+            )
+
 
 def _other_type(spectrum_type: str) -> str:
     return "msms" if spectrum_type == "ei" else "ei"
 
 
 def check_libraries(library_dirs: Iterable[pathlib.Path], report: PreflightReport) -> None:
-    """Every target library must be a real NIST library directory."""
+    """Every target library must be a real NIST library directory.
+
+    The directories that pass are recorded separately from the ones the profile lists:
+    this value answers "which directories did the preflight open and find a library
+    marker in", and is never presented as the search scope.
+    """
 
     checked = 0
+    verified: list[str] = []
     for directory in library_dirs:
         if not directory.is_dir():
             report.add(
@@ -462,6 +524,9 @@ def check_libraries(library_dirs: Iterable[pathlib.Path], report: PreflightRepor
             )
             continue
         checked += 1
+        verified.append(str(directory))
+    if verified:
+        report.profile["LibraryDirsVerifiedByPreflight"] = verified
     if checked:
         report.add("libraries", CheckStatus.OK, f"{checked} library director{'y' if checked == 1 else 'ies'} verified")
 

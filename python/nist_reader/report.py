@@ -42,12 +42,37 @@ def write_hits_csv(result: SearchResult, path: pathlib.Path) -> pathlib.Path:
 def _format_value(value: Any) -> str:
     if value is None:
         return "—"
-    if isinstance(value, (list, tuple)) and not value:
+    if isinstance(value, (list, tuple, dict)) and not value:
         # An empty collection means "nothing recorded", which reads better as "—" than "[]".
         return "—"
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return str(value)
+
+
+def _snapshot_rows(key: str, value: Any) -> list[tuple[str, Any]]:
+    """One row per leaf of the snapshot.
+
+    A nested mapping (the profile is one) is expanded into ``profile.Mode`` style rows
+    instead of being rendered as a dict literal: the whole point of the snapshot section
+    is that a reader can check each value, and ``{'Mode': '1', …}`` on one line cannot be
+    checked. Only one level is expanded; a deeper mapping falls back to its repr, and a
+    non-default shape is therefore visible rather than silently flattened.
+    """
+
+    if isinstance(value, dict) and value:
+        return [(f"{key}.{sub}", leaf) for sub, leaf in value.items()]
+    return [(key, value)]
+
+
+#: Rendered under the parameter table when the profile carries the two library facts, so
+#: neither can be read as the other: what the profile lists is not what was verified, and
+#: what was verified is not the scope of the search.
+LIBRARY_FACTS_NOTE = (
+    "> `LibrariesListedInProfile` 是 `IniPath` 的 `[Libraries]` 里 `Library_n` 列出的库名；"
+    "`LibraryDirsVerifiedByPreflight` 是预检确认存在 `LIBSIGN.MSD` 的目录。"
+    "前者不证明这些库可用，后者不代表检索范围，两者不必相同。"
+)
 
 
 def render_report(
@@ -152,8 +177,15 @@ def render_report(
     lines.append("| 参数 | 值 |")
     lines.append("|---|---|")
     for key, value in snapshot.items():
-        lines.append(f"| {key} | {_format_value(value)} |")
+        for label, leaf in _snapshot_rows(key, value):
+            lines.append(f"| {label} | {_format_value(leaf)} |")
     lines.append("")
+    profile = snapshot.get("profile")
+    if isinstance(profile, dict) and any(
+        name in profile for name in ("LibrariesListedInProfile", "LibraryDirsVerifiedByPreflight")
+    ):
+        lines.append(LIBRARY_FACTS_NOTE)
+        lines.append("")
 
     # ---- 4. artifacts and diagnostics ------------------------------------
     lines.append("## 4. 产物与诊断")
