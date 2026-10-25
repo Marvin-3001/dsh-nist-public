@@ -150,6 +150,18 @@ class SyntheticEdgeCaseTests(unittest.TestCase):
         self.assertFalse(result.no_hits)
         self.assertEqual(result.unparsed, ["this is not a result file at all"])
 
+    def test_an_na_library_factor_is_stripped_from_the_query_name(self):
+        # Measured on a real LC search: NIST appended
+        # "Compound in Library Factor = N/A" to the Unknown line, and the old
+        # numeric-only pattern left the whole suffix in the query name.
+        result = parse_result.parse_result(
+            "Unknown: sample-05 RT3.0319 MS2                        Compound in Library Factor = N/A\n"
+            "Hit 1  : <<A>>;<<C>>; MF: 1;\n"
+        )
+        self.assertEqual(result.query_name, "sample-05 RT3.0319 MS2")
+        self.assertIsNone(result.library_factor)
+        self.assertEqual(result.hit_count, 1)
+
     def test_a_format_change_is_not_reported_as_no_hits(self):
         # The verdict line survives a format change; the hit lines do not. Calling that
         # "no hits" would invent a negative finding out of a parsing gap, which is the

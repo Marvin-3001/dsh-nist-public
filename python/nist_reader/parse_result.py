@@ -34,8 +34,8 @@ _NO_HITS_RE = re.compile(r"\*\s*No\s+Hits\s+found\s*\*", re.IGNORECASE)
 #: ``Unknown: <query name>`` followed by optional trailing annotations.
 _UNKNOWN_RE = re.compile(r"^\s*Unknown\s*:\s*(.*)$", re.IGNORECASE)
 
-#: ``Compound in Library Factor = -714``
-_FACTOR_RE = re.compile(r"Compound\s+in\s+Library\s+Factor\s*=\s*(-?\d+(?:\.\d+)?)", re.IGNORECASE)
+#: ``Compound in Library Factor = -714`` or ``= N/A``
+_FACTOR_RE = re.compile(r"Compound\s+in\s+Library\s+Factor\s*=\s*(\S+)", re.IGNORECASE)
 
 #: One ``Key: value`` pair inside a hit line. Keys are matched case-insensitively
 #: and may contain spaces (``Mw`` is written without one, but do not rely on it).
@@ -194,7 +194,13 @@ def parse_result(text: str) -> SearchResult:
                 remainder = _NO_HITS_RE.sub("", remainder)
             factor_match = _FACTOR_RE.search(remainder)
             if factor_match:
-                result.library_factor = float(factor_match.group(1))
+                raw_factor = factor_match.group(1)
+                try:
+                    result.library_factor = float(raw_factor)
+                except ValueError:
+                    # NIST writes "N/A" when it cannot compute the factor; the suffix
+                    # still belongs to the annotation, not to the query name.
+                    pass
                 remainder = remainder[: factor_match.start()]
             result.query_name = remainder.strip()
             result.recognized = True
