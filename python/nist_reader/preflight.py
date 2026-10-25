@@ -381,8 +381,11 @@ def check_profile(
     spectrum_type: str,
     requested_hits: int,
     report: PreflightReport,
+    *,
+    profile_name: str | None = None,
+    runtime_dir: str | None = None,
 ) -> None:
-    """INI profile agreement, automatic search, and the hit ceiling."""
+    """INI profile agreement, automatic search, the hit ceiling, and the library facts."""
 
     if not ini_path.exists():
         report.add(
@@ -404,6 +407,20 @@ def check_profile(
     # Name the file the verdict came from: check_profile_source decides whether it is the
     # file the automation reads, and a reader has to be able to see both.
     report.profile["IniPath"] = str(ini_path)
+    if profile_name:
+        report.profile["ProfileName"] = profile_name
+    if runtime_dir:
+        report.profile["RuntimeDir"] = runtime_dir
+
+    # The library root is the third fact C8 deferred: it turns a library *name* into a
+    # path a reader can check, and it is the directory the installed-library list scans.
+    # Recorded only when the INI has one; a hand-trimmed profile may not.
+    library_root = main.get("Library Directory", "").strip()
+    if library_root:
+        report.profile["LibraryRoot"] = library_root
+        installed = installed_libraries(pathlib.Path(library_root))
+        if installed is not None:
+            report.profile["InstalledLibraryDirs"] = installed
 
     expected = PROFILE_SIGNATURES[spectrum_type]
     label = expected["label"]
@@ -531,6 +548,25 @@ def check_libraries(library_dirs: Iterable[pathlib.Path], report: PreflightRepor
         report.add("libraries", CheckStatus.OK, f"{checked} library director{'y' if checked == 1 else 'ies'} verified")
 
 
+def installed_libraries(root: pathlib.Path) -> list[str] | None:
+    """Directories under a library root that carry ``LIBSIGN.MSD``.
+
+    ``None`` means the root could not be listed (missing, not a directory, or an
+    OSError) — distinct from ``[]``, which means "listed, and it holds no library".
+    """
+
+    try:
+        if not root.is_dir():
+            return None
+        return sorted(
+            child.name
+            for child in root.iterdir()
+            if child.is_dir() and (child / LIBRARY_MARKER).exists()
+        )
+    except OSError:
+        return None
+
+
 def check_environment(
     *,
     program_path: pathlib.Path,
@@ -542,6 +578,8 @@ def check_environment(
     win_ini: pathlib.Path | None = None,
     work_dir_writable: bool | None = None,
     work_dir_probe_error: str | None = None,
+    profile_name: str | None = None,
+    runtime_dir: str | None = None,
 ) -> PreflightReport:
     """Run every check and return the report.
 
@@ -560,7 +598,10 @@ def check_environment(
         probed_writable=work_dir_writable, probe_error=work_dir_probe_error,
     )
     check_workdir_location(work_dir, program_path, report)
-    check_profile(ini_path, spectrum_type, requested_hits, report)
+    check_profile(
+        ini_path, spectrum_type, requested_hits, report,
+        profile_name=profile_name, runtime_dir=runtime_dir,
+    )
     check_profile_source(ini_path, work_dir, report)
     check_libraries(library_dirs, report)
 

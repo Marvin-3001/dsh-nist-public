@@ -55,6 +55,11 @@ class Spectrum:
     #: adduct is a property of the acquisition, so it is read from the data rather
     #: than inferred from a library entry's name.
     polarity: str | None = None
+    #: How many MS1 / MS2+ scans the whole file holds. The selected scan's own level
+    #: says what was submitted; these counts say whether a better scan exists, which is
+    #: what separates "wrong scan level" from "this search type is unsupported".
+    file_ms1_count: int = 0
+    file_ms2_count: int = 0
     source: str = ""
     warnings: list[str] = field(default_factory=list)
 
@@ -713,6 +718,8 @@ def select_spectrum(
         # Polarity is a property of the scan that was chosen; every scan in a run
         # normally shares it, and the first of the selection represents the query.
         polarity = index.polarities[chosen[0]] if chosen else None
+        file_ms1 = sum(1 for level in index.ms_levels if level == 1)
+        file_ms2 = sum(1 for level in index.ms_levels if level >= 2)
 
         return Spectrum(
             mz=mz,
@@ -723,6 +730,8 @@ def select_spectrum(
             precursor_mz=precursor,
             precursor_source="file" if precursor is not None else None,
             polarity=polarity,
+            file_ms1_count=file_ms1,
+            file_ms2_count=file_ms2,
             source=str(path),
             warnings=warnings + ([f"merged {scans_used} scans"] if mode == "window" else []),
         )

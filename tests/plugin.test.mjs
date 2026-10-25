@@ -596,6 +596,57 @@ test('a failing preflight stops the search before NIST is launched', async () =>
   }
 })
 
+test('a missing profile library is a distinct LIBRARY_MISSING failure', async () => {
+  const runtime = makeRuntime()
+  try {
+    let spawned = false
+    let finalized = false
+    const bridge = {
+      withSearchSlot: (work) => work(bridge),
+      prepareQuery: async () => ({
+        runId: 'r-lib',
+        queryPath: join(runtime.root, 'q.msp'),
+        hitsPath: join(runtime.root, 'hits.csv'),
+        reportPath: join(runtime.root, 'report.md'),
+        snapshotPath: join(runtime.root, 'snap.json'),
+        resultCopyPath: join(runtime.root, 'result.txt'),
+        snapshot: {},
+        query: { source: 'x.csv' },
+        topPeaks: [],
+        warnings: [],
+      }),
+      preflight: async () => ({
+        ok: false,
+        checks: [{
+          name: 'libraries',
+          status: 'fail',
+          detail: "'D:/NIST/hr' is not a directory",
+          fix: 'correct libraryDirs in the plugin config',
+        }],
+        profile: {},
+      }),
+      finalize: async () => { finalized = true; return { summary: {} } },
+    }
+    const tools = buildTools(bridge, makeConfig(runtime), undefined, {
+      spawn: () => { spawned = true; return { pid: 1 } },
+    })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    await assert.rejects(
+      () => search.execute({ source: 'x.csv' }, { signal: undefined }),
+      (error) => {
+        assert.equal(error.code, 'LIBRARY_MISSING')
+        assert.match(error.message, /not a directory/)
+        assert.match(error.message, /profile library is missing/)
+        return true
+      },
+    )
+    assert.equal(spawned, false)
+    assert.equal(finalized, false)
+  } finally {
+    runtime.cleanup()
+  }
+})
+
 test('a marker that cannot be cleared stops the search instead of reusing it', async () => {
   const runtime = makeRuntime()
   try {
@@ -906,5 +957,352 @@ test('an explicit outputDir wins, a relative one anchors, and a pinned one outra
   } finally {
     rmSync(workspace, { recursive: true, force: true })
     runtime.cleanup()
+  }
+})
+
+// --------------------------------------------------------------------------- //
+// Profiles and data-driven selection
+// --------------------------------------------------------------------------- //
+
+/**
+ * One named profile around a throwaway runtime copy.
+ * @param {object} runtime - result of makeRuntime.
+ * @param {string} name - profile name.
+ * @param {string} spectrumType - ei or msms.
+ * @param {string} [family] - library family.
+ * @returns {object} the profile config.
+ */
+function profileOf(runtime, name, spectrumType, family = undefined) {
+  return {
+    spectrumType,
+    ...(family === undefined ? {} : { libraryFamily: family }),
+    programPath: runtime.programPath,
+    workDir: runtime.programDir,
+    libraryDirs: [runtime.library],
+    topN: 10,
+  }
+}
+
+/**
+ * A two-profile deployment (EI + one Tandem family).
+ * @param {object} ei - EI runtime.
+ * @param {object} msms - Tandem runtime.
+ * @returns {object} the plugin config.
+ */
+function makeProfilesConfig(ei, msms) {
+  return {
+    defaultProfile: 'ei-mainlib',
+    profiles: {
+      'ei-mainlib': profileOf(ei, 'ei-mainlib', 'ei', 'mainlib'),
+      'msms-hr': profileOf(msms, 'msms-hr', 'msms', 'hr'),
+    },
+    searchTimeoutS: 2,
+    graceMs: 100,
+  }
+}
+
+/**
+ * A bridge stub that records calls and can return an inference or a refusal.
+ * @param {object} runtime - a runtime whose root receives the fake query paths.
+ * @param {object} [options] - inference / refusal / preflight overrides.
+ * @returns {{bridge: object, calls: object[], spawned: () => boolean, markSpawned: () => void}} the stub.
+ */
+function stubSearchBridge(runtime, options = {}) {
+  const calls = []
+  let spawned = false
+  const bridge = {
+    withSearchSlot: (work) => work(bridge),
+    prepareQuery: async (args) => {
+      calls.push(['prepareQuery', args])
+      if (options.prepareError !== undefined) throw options.prepareError
+      return {
+        runId: 'r-auto',
+        queryPath: join(runtime.root, 'q.msp'),
+        hitsPath: join(runtime.root, 'hits.csv'),
+        reportPath: join(runtime.root, 'report.md'),
+        snapshotPath: join(runtime.root, 'snap.json'),
+        resultCopyPath: join(runtime.root, 'result.txt'),
+        snapshot: { runId: 'r-auto', spectrumType: args.spectrumType },
+        inference: options.inference ?? null,
+        query: { source: args.source, spectrumType: args.spectrumType },
+        topPeaks: [],
+        warnings: [],
+      }
+    },
+    preflight: async (args) => {
+      calls.push(['preflight', args])
+      return options.preflight ?? { ok: true, checks: [], profile: {} }
+    },
+    finalize: async () => { calls.push(['finalize']); return { summary: {} } },
+  }
+  return { bridge, calls, spawned: () => spawned, markSpawned: () => { spawned = true } }
+}
+
+test('composition accepts a profiles map and registers the tools', () => {
+  const ei = makeRuntime()
+  const msms = makeRuntime()
+  try {
+    const { ctx, registered } = makeContext()
+    apply(ctx, makeProfilesConfig(ei, msms))
+    assert.deepEqual(registered.map((tool) => tool.name), EXPECTED_TOOLS)
+  } finally {
+    ei.cleanup()
+    msms.cleanup()
+  }
+})
+
+test('composition rejects profiles combined with top-level paths', () => {
+  const ei = makeRuntime()
+  const msms = makeRuntime()
+  try {
+    assert.throws(
+      () => apply(makeContext().ctx, { ...makeProfilesConfig(ei, msms), programPath: ei.programPath }),
+      /cannot be combined/,
+    )
+  } finally {
+    ei.cleanup()
+    msms.cleanup()
+  }
+})
+
+test('composition rejects the reserved auto profile name', () => {
+  const ei = makeRuntime()
+  try {
+    assert.throws(
+      () => apply(makeContext().ctx, { profiles: { auto: profileOf(ei, 'auto', 'ei', 'mainlib') } }),
+      /reserved profile name/,
+    )
+  } finally {
+    ei.cleanup()
+  }
+})
+
+test('composition requires defaultProfile when several profiles are configured', () => {
+  const ei = makeRuntime()
+  const msms = makeRuntime()
+  try {
+    const config = makeProfilesConfig(ei, msms)
+    delete config.defaultProfile
+    assert.throws(() => apply(makeContext().ctx, config), /defaultProfile is required/)
+  } finally {
+    ei.cleanup()
+    msms.cleanup()
+  }
+})
+
+test("an explicit profile runs against that profile's runtime and spectrum type", async () => {
+  const ei = makeRuntime()
+  const msms = makeRuntime()
+  try {
+    const stub = stubSearchBridge(msms)
+    const tools = buildTools(stub.bridge, makeProfilesConfig(ei, msms), undefined, {
+      spawn: () => { stub.markSpawned(); return { pid: 1 } },
+    })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    const value = await search.execute(
+      { source: 'x.mzML', profile: 'msms-hr', dryRun: true },
+      { signal: undefined },
+    )
+    assert.equal(value.dryRun, true)
+    assert.equal(value.profile.name, 'msms-hr')
+    assert.equal(stub.calls[0][1].spectrumType, 'msms')
+    assert.equal(stub.calls[1][1].programPath, msms.programPath)
+    assert.equal(stub.calls[1][1].profileName, 'msms-hr')
+    assert.equal(stub.spawned(), false, 'dryRun must not launch NIST')
+  } finally {
+    ei.cleanup()
+    msms.cleanup()
+  }
+})
+
+test('spectrumType is refused when more than one profile has it', async () => {
+  const ei = makeRuntime()
+  const hr = makeRuntime()
+  const lr = makeRuntime()
+  try {
+    const config = {
+      defaultProfile: 'ei-mainlib',
+      profiles: {
+        'ei-mainlib': profileOf(ei, 'ei-mainlib', 'ei', 'mainlib'),
+        'msms-hr': profileOf(hr, 'msms-hr', 'msms', 'hr'),
+        'msms-lr': profileOf(lr, 'msms-lr', 'msms', 'lr'),
+      },
+    }
+    const tools = buildTools(stubSearchBridge(ei).bridge, config, undefined, { spawn: () => ({}) })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    await assert.rejects(
+      () => search.execute({ source: 'x.mzML', spectrumType: 'msms' }, { signal: undefined }),
+      (error) => {
+        assert.equal(error.code, 'PROFILE_AMBIGUOUS')
+        assert.match(error.message, /msms-hr/)
+        assert.match(error.message, /msms-lr/)
+        return true
+      },
+    )
+  } finally {
+    ei.cleanup()
+    hr.cleanup()
+    lr.cleanup()
+  }
+})
+
+test('auto selects the profile the inference names', async () => {
+  const ei = makeRuntime()
+  const msms = makeRuntime()
+  try {
+    const stub = stubSearchBridge(msms, {
+      inference: { verdict: 'msms', spectrumType: 'msms', libraryFamily: 'hr', confidence: 'supported' },
+    })
+    const tools = buildTools(stub.bridge, makeProfilesConfig(ei, msms), undefined, { spawn: () => ({}) })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    const value = await search.execute(
+      { source: 'x.mzML', profile: 'auto', dryRun: true },
+      { signal: undefined },
+    )
+    assert.equal(value.profile.name, 'msms-hr')
+    assert.equal(value.inference.libraryFamily, 'hr')
+    assert.equal(stub.calls[0][1].spectrumType, 'auto')
+    assert.equal(stub.calls[1][1].programPath, msms.programPath)
+  } finally {
+    ei.cleanup()
+    msms.cleanup()
+  }
+})
+
+test('an inference refusal is decorated with the deployed profiles and never spawns', async () => {
+  const ei = makeRuntime()
+  const msms = makeRuntime()
+  try {
+    const refusal = Object.assign(
+      new Error('INFERENCE_UNSUPPORTED: ESI/APCI with only MS1 scans\nEvidence:\n- ionization: electrospray ionization'),
+      { code: 'INFERENCE_UNSUPPORTED' },
+    )
+    const stub = stubSearchBridge(msms, { prepareError: refusal })
+    const tools = buildTools(stub.bridge, makeProfilesConfig(ei, msms), undefined, {
+      spawn: () => { stub.markSpawned(); return { pid: 1 } },
+    })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    await assert.rejects(
+      () => search.execute({ source: 'x.mzML', profile: 'auto' }, { signal: undefined }),
+      (error) => {
+        assert.equal(error.code, 'INFERENCE_UNSUPPORTED')
+        assert.match(error.message, /Evidence:/)
+        assert.match(error.message, /Deployed profiles:/)
+        assert.match(error.message, /ei-mainlib/)
+        return true
+      },
+    )
+    assert.equal(stub.spawned(), false)
+  } finally {
+    ei.cleanup()
+    msms.cleanup()
+  }
+})
+
+test('auto reports the missing profile, keeping the query as evidence', async () => {
+  const ei = makeRuntime()
+  try {
+    const stub = stubSearchBridge(ei, {
+      inference: { verdict: 'msms', spectrumType: 'msms', libraryFamily: 'hr' },
+    })
+    const tools = buildTools(stub.bridge, {
+      defaultProfile: 'ei-mainlib',
+      profiles: { 'ei-mainlib': profileOf(ei, 'ei-mainlib', 'ei', 'mainlib') },
+    }, undefined, { spawn: () => ({}) })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    await assert.rejects(
+      () => search.execute({ source: 'x.mzML', profile: 'auto' }, { signal: undefined }),
+      (error) => {
+        assert.equal(error.code, 'PROFILE_NOT_DEPLOYED')
+        assert.match(error.message, /msms/)
+        assert.match(error.message, /Build one with tools\/prepare-runtime\.ps1/)
+        assert.match(error.message, /Query written/)
+        assert.ok(error.extra.queryPath.endsWith('q.msp'))
+        assert.equal(error.extra.inference.libraryFamily, 'hr')
+        return true
+      },
+    )
+  } finally {
+    ei.cleanup()
+  }
+})
+
+test('an unknown library family with two same-type profiles is ambiguous', async () => {
+  const ei = makeRuntime()
+  const hr = makeRuntime()
+  const lr = makeRuntime()
+  try {
+    const stub = stubSearchBridge(hr, {
+      inference: { verdict: 'msms', spectrumType: 'msms', libraryFamily: null },
+    })
+    const tools = buildTools(stub.bridge, {
+      defaultProfile: 'ei-mainlib',
+      profiles: {
+        'ei-mainlib': profileOf(ei, 'ei-mainlib', 'ei', 'mainlib'),
+        'msms-hr': profileOf(hr, 'msms-hr', 'msms', 'hr'),
+        'msms-lr': profileOf(lr, 'msms-lr', 'msms', 'lr'),
+      },
+    }, undefined, { spawn: () => ({}) })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    await assert.rejects(
+      () => search.execute({ source: 'x.mzML', profile: 'auto' }, { signal: undefined }),
+      (error) => {
+        assert.equal(error.code, 'PROFILE_AMBIGUOUS')
+        return true
+      },
+    )
+  } finally {
+    ei.cleanup()
+    hr.cleanup()
+    lr.cleanup()
+  }
+})
+
+test('auto and spectrumType are contradictory selectors', async () => {
+  const ei = makeRuntime()
+  try {
+    const tools = buildTools(stubSearchBridge(ei).bridge, {
+      defaultProfile: 'ei-mainlib',
+      profiles: { 'ei-mainlib': profileOf(ei, 'ei-mainlib', 'ei', 'mainlib') },
+    }, undefined, { spawn: () => ({}) })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    await assert.rejects(
+      () => search.execute({ source: 'x.mzML', profile: 'auto', spectrumType: 'ei' }, { signal: undefined }),
+      (error) => {
+        assert.equal(error.code, 'PROFILE_CONFLICT')
+        return true
+      },
+    )
+  } finally {
+    ei.cleanup()
+  }
+})
+
+test('nist_check lists every profile and what auto can choose', async () => {
+  const ei = makeRuntime()
+  const msms = makeRuntime()
+  try {
+    const stub = stubSearchBridge(ei)
+    const tools = buildTools(stub.bridge, makeProfilesConfig(ei, msms), undefined, { spawn: () => ({}) })
+    const check = tools.find((tool) => tool.name === CHECK_TOOL_NAME)
+    const value = await check.execute({ profile: 'msms-hr' }, { signal: undefined })
+    assert.equal(value.profiles.length, 2)
+    assert.deepEqual(value.auto.types.sort(), ['ei', 'msms'])
+    assert.deepEqual(value.auto.families.sort(), ['hr', 'mainlib'])
+    assert.match(value.auto.note, /auto can choose/)
+    assert.equal(value.libraryRoot, null)
+    assert.deepEqual(value.installedLibraries, [])
+
+    await assert.rejects(
+      () => check.execute({ profile: 'auto' }, { signal: undefined }),
+      (error) => {
+        assert.equal(error.code, 'PROFILE_AUTO_NEEDS_SOURCE')
+        assert.match(error.message, /dryRun/)
+        return true
+      },
+    )
+  } finally {
+    ei.cleanup()
+    msms.cleanup()
   }
 })

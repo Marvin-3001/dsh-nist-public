@@ -83,6 +83,7 @@ def _run_preflight_cli() -> int:
       DSH_NIST_PROFILE   'ei' or 'msms'
       DSH_NIST_HITS      requested hit count
       DSH_NIST_LIBS      library directories, separated by os.pathsep
+      DSH_NIST_NAME      optional profile name, recorded in the report
     """
 
     import os
@@ -104,6 +105,8 @@ def _run_preflight_cli() -> int:
             "libraryDirs": [p for p in os.environ.get("DSH_NIST_LIBS", "").split(os.pathsep) if p],
             "spectrumType": os.environ.get("DSH_NIST_PROFILE", "ei"),
             "topN": int(os.environ.get("DSH_NIST_HITS", "10")),
+            "profileName": os.environ.get("DSH_NIST_NAME") or None,
+            "runtimeDir": str(program_dir),
         })
     except Exception as error:  # noqa: BLE001 - the CLI reports, it does not crash
         print(f"preflight could not run: {type(error).__name__}: {error}", file=sys.stderr)

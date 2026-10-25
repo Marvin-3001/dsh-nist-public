@@ -422,5 +422,53 @@ class LibraryFactTests(unittest.TestCase):
         self.assertEqual(report.profile["LibraryDirsVerifiedByPreflight"], [str(self.h.library)])
 
 
+class ProfileFactTests(unittest.TestCase):
+    """The facts the archive needs to say *which* profile produced a result."""
+
+    def setUp(self):
+        self.h = Harness()
+
+    def tearDown(self):
+        self.h.cleanup()
+
+    def test_profile_name_and_runtime_are_recorded(self):
+        report = self.h.run(profile_name="ei-mainlib", runtime_dir=str(self.h.program))
+        self.assertEqual(report.profile["ProfileName"], "ei-mainlib")
+        self.assertEqual(report.profile["RuntimeDir"], str(self.h.program))
+
+    def test_absent_names_do_not_add_keys(self):
+        report = self.h.run()
+        self.assertNotIn("ProfileName", report.profile)
+        self.assertNotIn("RuntimeDir", report.profile)
+
+    def test_library_root_and_installed_directories_are_recorded(self):
+        root = self.h.root / "NIST"
+        root.mkdir()
+        (root / "mainlib").mkdir()
+        (root / "mainlib" / preflight.LIBRARY_MARKER).write_text("sig", encoding="ascii")
+        (root / "replib").mkdir()
+        (root / "replib" / preflight.LIBRARY_MARKER).write_text("sig", encoding="ascii")
+        (root / "empty").mkdir()
+
+        text = self.h.ini.read_text(encoding="latin-1").replace(
+            "[MAIN]\n", f"[MAIN]\nLibrary Directory={root}\\\n", 1,
+        )
+        self.h.ini.write_text(text, encoding="latin-1")
+
+        report = self.h.run()
+        self.assertEqual(report.profile["LibraryRoot"], f"{root}\\")
+        self.assertEqual(report.profile["InstalledLibraryDirs"], ["mainlib", "replib"])
+
+    def test_a_missing_library_root_is_not_invented(self):
+        missing = self.h.root / "nope"
+        text = self.h.ini.read_text(encoding="latin-1").replace(
+            "[MAIN]\n", f"[MAIN]\nLibrary Directory={missing}\n", 1,
+        )
+        self.h.ini.write_text(text, encoding="latin-1")
+        report = self.h.run()
+        self.assertEqual(report.profile["LibraryRoot"], str(missing))
+        self.assertNotIn("InstalledLibraryDirs", report.profile)
+
+
 if __name__ == "__main__":
     unittest.main()

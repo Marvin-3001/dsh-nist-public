@@ -26,6 +26,8 @@ import pathlib
 from typing import Any
 
 from nist_reader import msp as msp_module
+from nist_reader import acquisition as acquisition_module
+from nist_reader import inference as inference_module
 from nist_reader import parse_result, preflight, spectrum as spectrum_module
 from nist_reader import report as report_module
 
@@ -127,6 +129,8 @@ def op_preflight(args: dict[str, Any]) -> dict[str, Any]:
         win_ini=pathlib.Path(str(win_ini)) if isinstance(win_ini, str) else None,
         work_dir_writable=args.get("workDirWritable"),
         work_dir_probe_error=args.get("workDirProbeError"),
+        profile_name=args.get("profileName") if isinstance(args.get("profileName"), str) else None,
+        runtime_dir=args.get("runtimeDir") if isinstance(args.get("runtimeDir"), str) else None,
     )
     return result.as_dict()
 
@@ -148,9 +152,13 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
     source_kind = spectrum_module.detect_kind(source)
 
     scratch_dir = _path(args, "scratchDir")
-    spectrum_type = _require(args, "spectrumType", str)
-    if spectrum_type not in {"ei", "msms"}:
-        raise OpError("BAD_SPECTRUM_TYPE", f"spectrumType must be 'ei' or 'msms', got {spectrum_type!r}")
+    requested_type = _require(args, "spectrumType", str)
+    if requested_type not in {"ei", "msms", "auto"}:
+        raise OpError(
+            "BAD_SPECTRUM_TYPE",
+            f"spectrumType must be 'ei', 'msms' or 'auto', got {requested_type!r}",
+        )
+    spectrum_type = requested_type
 
     precursor_from_args = _optional(args, "precursorMz", (int, float))
     run_id = args.get("runId") or new_run_id()
@@ -190,6 +198,41 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
         raise OpError(error.code, error.message) from error
 
     warnings = list(selected.warnings)
+
+    # Auto selection: decide the spectrum type from the file's own acquisition metadata.
+    # The decision is made here because the selected scan is what it needs; a refusal
+    # happens before the query is written. `precursorMz` may fill a missing MS2
+    # precursor, but it never turns an MS1 scan into an MS2 one.
+    inference = None
+    if requested_type == "auto":
+        acquisition = (
+            acquisition_module.read_acquisition(source)
+            if source_kind == "mzml"
+            else acquisition_module.Acquisition(
+                error="a single-spectrum peak CSV records no acquisition metadata"
+            )
+        )
+        supplied_precursor = float(precursor_from_args) if precursor_from_args is not None else None
+        scan_facts = inference_module.ScanFacts(
+            ms_level=selected.ms_level,
+            ms_levels=tuple(selected.ms_levels),
+            precursor_mz=selected.precursor_mz if selected.precursor_mz is not None else supplied_precursor,
+            peak_count=selected.peak_count,
+            polarity=selected.polarity,
+            retention_time_min=selected.retention_time_min,
+        )
+        inference = inference_module.infer(
+            acquisition,
+            scan_facts,
+            file_ms1=selected.file_ms1_count,
+            file_ms2=selected.file_ms2_count,
+        )
+        if inference.spectrum_type is None:
+            raise OpError(
+                inference.code or "INFERENCE_REFUSED",
+                inference_module.refusal_message(inference),
+            )
+        spectrum_type = inference.spectrum_type
 
     # A Tandem match is a match against product-ion spectra, so an MS1 selection cannot be
     # the query: it carries no fragmentation, and a search on it returns confident nonsense
@@ -264,6 +307,7 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
         "runId": run_id,
         "createdAt": _datetime.datetime.now().isoformat(timespec="seconds"),
         "spectrumType": spectrum_type,
+        "requestedSpectrumType": requested_type,
         "source": str(source),
         "sourceKind": source_kind,
         # Selection: what was asked for, and what was actually used. `retentionTimeMin`
@@ -299,6 +343,8 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
         # `{}` that is only sometimes overwritten is a silent-empty snapshot waiting to
         # happen, not a default.
     }
+    if inference is not None:
+        snapshot["inference"] = inference.as_dict()
 
     return {
         "runId": run_id,
@@ -308,6 +354,7 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
         "snapshotPath": str(layout["snapshots"]),
         "resultCopyPath": str(layout["results"]),
         "snapshot": snapshot,
+        "inference": inference.as_dict() if inference is not None else None,
         "query": {
             "source": str(source),
             "spectrumType": spectrum_type,
@@ -411,6 +458,7 @@ def op_finalize(args: dict[str, Any]) -> dict[str, Any]:
         "runId": args.get("runId"),
         "summary": report_module.summarize(parsed, top_n),
         "paths": paths,
+        "query": query,
         "warnings": warnings,
         "reportMarkdown": rendered if report_path is None else None,
     }

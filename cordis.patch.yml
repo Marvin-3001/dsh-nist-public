@@ -12,11 +12,28 @@
 #       graceMs: 5000
 #       requestTimeoutMs: 900000
 #       pythonPath: <plugin>/.venv/Scripts/python.exe
-#       programPath: <runtime copy>/nistms.exe
-#       workDir: <runtime copy>
-#       libraryDirs:
-#         - <NIST installation>/mainlib
-#         - <NIST installation>/replib
+#       defaultProfile: ei-mainlib
+#       profiles:
+#         ei-mainlib:
+#           spectrumType: ei
+#           libraryFamily: mainlib
+#           programPath: <EI runtime copy>/nistms.exe
+#           workDir: <EI runtime copy>
+#           libraryDirs:
+#             - <NIST installation>/mainlib
+#           topN: 10
+#         msms-hr:
+#           spectrumType: msms
+#           libraryFamily: hr
+#           programPath: <Tandem runtime copy>/nistms.exe
+#           workDir: <Tandem runtime copy>
+#           libraryDirs:
+#             - <NIST installation>/hr_msms_nist.001
+#           topN: 10
+#
+# One profile is one runtime COPY: the copy's own nistms.ini is the profile. Build
+# each with tools/prepare-runtime.ps1 (see README). `profile="auto"` picks among the
+# profiles from the mzML acquisition metadata; an explicit `profile=<name>` always wins.
 #
 # `programPath` and `workDir` must point at a runtime COPY of the NIST program
 # directory, never at the installation: the automation writes its locator and result
@@ -27,7 +44,7 @@
 # A patch replaces this whole `config` block, so a deployment that overrides the
 # row must restate every key it still wants.
 #
-# Every key below is read by lib/index.js `resolveConfig` or passed to the worker;
+# Every key below is read by lib/config.js `resolveConfig` or passed to the worker;
 # nothing here is decorative.
 - insert:
     - id: nist
@@ -45,10 +62,11 @@
         # until this expires; on expiry the plugin kills the tree and keeps the
         # work directory as evidence.
         searchTimeoutS: 300
-        # Default spectrum type for calls that do not pass one. A deployment
-        # searching GC-EI data must set 'ei' here (or per call), because a Tandem
-        # profile searching a nominal-mass EI spectrum returns "No Hits found" for
-        # every spectrum including reference compounds, with no error at all.
+        # Legacy single-profile default. New deployments should use
+        # `defaultProfile` + `profiles` (one runtime copy each); this key then only
+        # serves as a fallback hint. A Tandem profile searching a nominal-mass EI
+        # spectrum returns "No Hits found" for every spectrum including reference
+        # compounds, with no error at all, which is why the profile is validated.
         spectrumType: ei
         # Hits the report asks for. Must not exceed "Number of Hits to Print" in
         # the NIST MS Search Automation tab, which preflight checks.

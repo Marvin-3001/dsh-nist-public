@@ -211,6 +211,25 @@ class FinalizeEvidenceTests(unittest.TestCase):
             self.assertIn("No Hits found", archive.read_text(encoding="latin-1"))
             self.assertTrue(raw.exists(), "the runtime copy is the Node layer's to remove, not ours")
 
+    def test_the_result_carries_the_query_so_the_headline_can_name_the_source(self):
+        # Measured on a real acceptance run: finalize returned no query, so the tool
+        # headline rendered "NIST top hit for ''" even though the source was known.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            raw = root / "SRCRESLT.TXT"
+            raw.write_text("Unknown: q  *No Hits found*\n", encoding="latin-1")
+            result = ops.op_finalize({
+                "resultPath": str(raw),
+                "runId": "q-1",
+                "topN": 5,
+                "query": {"source": "sample.mzML"},
+                "snapshot": {},
+                "topPeaks": [],
+                "warnings": [],
+                "paths": {"result": str(raw)},
+            })
+            self.assertEqual(result["query"], {"source": "sample.mzML"})
+
 
 class RunLayoutTests(unittest.TestCase):
     """The artifact root is the call's output directory itself.
