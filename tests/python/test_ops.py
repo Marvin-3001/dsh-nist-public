@@ -13,10 +13,12 @@ A level that cannot be verified warns; a level that is known to be wrong is refu
 
 from __future__ import annotations
 
+import datetime as _datetime
 import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "python"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -259,3 +261,96 @@ class RunLayoutTests(unittest.TestCase):
         self.assertEqual(
             layout["results"], pathlib.Path("/out/dsh-nist/logs/r20260101-000000.SRCRESLT.txt")
         )
+
+
+class RunArtifactUniquenessTests(unittest.TestCase):
+    """A run id must be unique, and an id must never replace an existing artifact.
+
+    Measured before the fix: two prepares inside one second returned the same ``runId``
+    and the same ``queryPath``, and the first run's MSP was silently replaced — the file
+    the tool's own error message cites as the evidence of what was submitted. The clock
+    is pinned in the prepare test so that only the per-process sequence can keep the two
+    ids apart; letting the clock advance could cross a second boundary and pass without
+    exercising the fix at all.
+    """
+
+    FIXED = _datetime.datetime(2026, 10, 26, 19, 5, 6, 123456)
+
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.root = pathlib.Path(self._dir.name)
+        self.csv = self.root / "peaks.csv"
+        self.csv.write_text("mz,intensity\n50,10\n51,20\n52,5\n", encoding="ascii")
+        self.scratch = self.root / "out"
+
+    def _prepare(self, **overrides):
+        args = {"source": str(self.csv), "spectrumType": "ei", "scratchDir": str(self.scratch)}
+        args.update(overrides)
+        return ops.op_prepare_query(args)
+
+    def test_ids_are_unique_within_one_wall_clock_second(self):
+        ids = [ops.new_run_id(self.FIXED) for _ in range(3)]
+
+        self.assertEqual(len(set(ids)), 3, f"ids must differ, got {ids}")
+        for run_id in ids:
+            self.assertRegex(run_id, r"^r\d{8}-\d{6}-\d{3}-\d{2,}$")
+
+    def test_two_prepares_in_one_second_both_keep_their_query(self):
+        real = ops.new_run_id
+        with mock.patch.object(ops, "new_run_id", lambda: real(self.FIXED)):
+            first = self._prepare(name="first")
+            second = self._prepare(name="second")
+
+        self.assertNotEqual(first["runId"], second["runId"])
+        self.assertNotEqual(first["queryPath"], second["queryPath"])
+        for prepared, name in ((first, "first"), (second, "second")):
+            path = pathlib.Path(prepared["queryPath"])
+            self.assertTrue(path.exists(), f"the {name} run's query must still exist")
+            self.assertEqual(path.read_text(encoding="ascii").splitlines()[0], f"Name: {name}")
+
+    def test_an_existing_query_is_refused_and_left_untouched(self):
+        target = self.scratch / "queries" / "taken.msp"
+        target.parent.mkdir(parents=True)
+        original = "Name: previous run\nNum Peaks: 1\n"
+        target.write_text(original, encoding="ascii")
+
+        with self.assertRaises(ops.OpError) as caught:
+            self._prepare(runId="taken")
+
+        self.assertEqual(caught.exception.code, "RUN_ID_CONFLICT")
+        self.assertIn("Nothing was overwritten", caught.exception.message)
+        self.assertEqual(target.read_text(encoding="ascii"), original)
+
+    def test_a_run_id_that_escapes_the_output_directory_is_refused(self):
+        with self.assertRaises(ops.OpError) as caught:
+            self._prepare(runId="../escape")
+
+        self.assertEqual(caught.exception.code, "BAD_RUN_ID")
+
+    def test_finalize_refuses_to_replace_another_runs_hit_table(self):
+        raw = self.root / "SRCRESLT.TXT"
+        raw.write_text("Unknown: q  *No Hits found*\n", encoding="latin-1")
+        hits = self.scratch / "hits" / "r-taken.hits.csv"
+        hits.parent.mkdir(parents=True)
+        hits.write_text("original\n", encoding="utf-8")
+
+        with self.assertRaises(ops.OpError) as caught:
+            ops.op_finalize({
+                "resultPath": str(raw),
+                "runId": "r-taken",
+                "topN": 5,
+                "query": {"source": str(raw)},
+                "snapshot": {},
+                "topPeaks": [],
+                "warnings": [],
+                "paths": {
+                    "result": str(raw),
+                    "hits": str(hits),
+                    "report": str(self.scratch / "reports" / "r-taken.report.md"),
+                    "resultCopy": str(self.scratch / "logs" / "r-taken.SRCRESLT.txt"),
+                },
+            })
+
+        self.assertEqual(caught.exception.code, "RUN_ID_CONFLICT")
+        self.assertEqual(hits.read_text(encoding="utf-8"), "original\n")

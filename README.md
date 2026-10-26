@@ -216,7 +216,7 @@ nist_search  source=C:/data/sample.mzML   retentionTimeMin=15.9459  profile=auto
 nist_search  source=C:/data/sample.mzML   retentionTimeMin=0.5048   profile=auto  msLevel=2
 nist_search  source=C:/out/run.mzML       retentionTimeMin=12.34    spectrumType=msms  msLevel=2
 
-nist_hits    resultPath=C:/out/dsh-nist/logs/r20260101-120000.SRCRESLT.txt
+nist_hits    resultPath=C:/out/dsh-nist/logs/r20260101-120000-000-01.SRCRESLT.txt
 ```
 
 `nist_search` 的主要参数：
@@ -322,7 +322,11 @@ MS 级别与母离子、以及文件里 MS1/MS2 的条数，按固定规则判�
 
 ### 产物
 
-默认落在调用会话工作区的 `output/dsh-nist/` 下，按 run 编号命名。
+默认落在调用会话工作区的 `output/dsh-nist/` 下，按 run 编号命名。检索运行的编号形如
+`r20260101-120000-000-01`（秒 + 毫秒 + 进程内序号），`nist_hits` 的形如
+`parse-<毫秒 base36>-<序号>`；两者都带进程内序号，同一毫秒内的两次调用也各得一份产物。
+产物**独占创建**：同名文件已存在时**拒绝写**并报 `RUN_ID_CONFLICT`，而不是覆盖——那个名字是错误
+文案与报告引用的证据名，覆盖它等于把被引用的东西换掉。
 
 传进来的 `outputDir` **就是下面这张表的根**，插件不会再往下加一层自己的名字。所以要在 profile 里固定它
 时，**写到插件这一层**（`<某个目录>/output/dsh-nist`）；只写到 `output/` 会让产物落在一个没有插件名的

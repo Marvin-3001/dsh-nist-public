@@ -23,7 +23,7 @@ import {
   AUTOIMP_NAME, READY_NAME, RESULT_NAME, cleanTransient, probeWritable, readLocator,
   runSearch, stageLocator,
 } from '../lib/runner.js'
-import { buildTools, CHECK_TOOL_NAME, PARSE_TOOL_NAME, SEARCH_TOOL_NAME } from '../lib/tools.js'
+import { buildTools, CHECK_TOOL_NAME, newParseRunId, PARSE_TOOL_NAME, SEARCH_TOOL_NAME } from '../lib/tools.js'
 
 /** The three tools this plugin must contribute, in registration order. */
 const EXPECTED_TOOLS = [CHECK_TOOL_NAME, SEARCH_TOOL_NAME, PARSE_TOOL_NAME]
@@ -1496,4 +1496,16 @@ test('auto without a settled family records why the profile was chosen', async (
   } finally {
     runtime.cleanup()
   }
+})
+
+test('nist_hits ids stay unique when two parses are dispatched in one millisecond', () => {
+  // The id names the hit table and the report, and both are created exclusively; a
+  // collision would turn two legitimate parses into one error and one lost report. The
+  // parse tool does not sit under the search slot, so two calls in one message really can
+  // share a millisecond — the counter, not the clock, has to make them differ.
+  const now = 1_790_000_000_123
+  const ids = [newParseRunId(now), newParseRunId(now), newParseRunId(now)]
+
+  assert.equal(new Set(ids).size, 3, `ids must differ, got ${ids.join(', ')}`)
+  for (const id of ids) assert.match(id, /^parse-[0-9a-z]+-\d{2,}$/)
 })

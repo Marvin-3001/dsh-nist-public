@@ -65,11 +65,52 @@ def _path(args: dict[str, Any], key: str) -> pathlib.Path:
     return pathlib.Path(_require(args, key, str))
 
 
-def new_run_id(now: _datetime.datetime | None = None) -> str:
-    """A short, sortable identifier for one search run."""
+#: Per-process sequence, reset when the wall-clock second changes. The clock alone is not
+#: enough: the run id prefixes every artifact of a run, and all of them are created
+#: exclusively, so two runs inside one second would otherwise fight over one file name.
+_run_sequence = 0
+_run_sequence_second: str | None = None
 
-    stamp = (now or _datetime.datetime.now()).strftime("%Y%m%d-%H%M%S")
-    return f"r{stamp}"
+
+def new_run_id(now: _datetime.datetime | None = None) -> str:
+    """A short, sortable, per-process unique identifier for one search run."""
+
+    global _run_sequence, _run_sequence_second
+    moment = now or _datetime.datetime.now()
+    second = moment.strftime("%Y%m%d-%H%M%S")
+    if second != _run_sequence_second:
+        _run_sequence, _run_sequence_second = 0, second
+    _run_sequence += 1
+    return f"r{second}-{moment.microsecond // 1000:03d}-{_run_sequence:03d}"
+
+
+def _conflict(path: pathlib.Path) -> OpError:
+    """The error for an artifact whose name is already taken.
+
+    A run id is generated unique, so an existing artifact means the id was reused — a
+    caller-supplied value, or a second process sharing the output directory. Nothing was
+    written, and saying so matters: the earlier run's evidence is still intact, and an
+    error that merely named the path would read as though it had been replaced.
+    """
+
+    return OpError(
+        "RUN_ID_CONFLICT",
+        f"'{path}' already exists, so this run would replace another run's artifact. "
+        "Nothing was overwritten: run ids are generated unique, so this means a "
+        "caller-supplied runId was reused, or two processes share one output directory. "
+        "Re-run to get a new id.",
+    )
+
+
+def _check_run_id(run_id: str) -> None:
+    """Refuse a run id that is not a plain file name.
+
+    The id becomes the artifact file names, so a path separator in it would write outside
+    the run's own directory.
+    """
+
+    if run_id in {"", ".", ".."} or pathlib.PurePath(run_id).name != run_id:
+        raise OpError("BAD_RUN_ID", f"runId must be a plain file name, got {run_id!r}")
 
 
 #: How many of the strongest peaks are quoted in the report and the tool result. The full
@@ -168,7 +209,10 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
     spectrum_type = requested_type
 
     precursor_from_args = _optional(args, "precursorMz", (int, float))
-    run_id = args.get("runId") or new_run_id()
+    supplied_run_id = _optional(args, "runId", str) or None
+    if supplied_run_id is not None:
+        _check_run_id(supplied_run_id)
+    run_id = supplied_run_id or new_run_id()
     layout = _run_layout(scratch_dir, run_id)
 
     # Resolve every selection and filtering parameter ONCE, into the values that will
@@ -301,12 +345,15 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
             f"{peak_budget_bytes}-byte spectrum budget"
         )
 
-    layout["queries"].parent.mkdir(parents=True, exist_ok=True)
-    layout["queries"].write_text(record, encoding="ascii", newline="")
+    try:
+        with report_module.open_new(layout["queries"], "ascii") as handle:
+            handle.write(record)
+    except report_module.ArtifactExists as error:
+        raise _conflict(error.path) from error
 
     snapshot = {
         "runId": run_id,
-        "createdAt": _datetime.datetime.now().isoformat(timespec="seconds"),
+        "createdAt": _datetime.datetime.now().isoformat(timespec="milliseconds"),
         "spectrumType": spectrum_type,
         "requestedSpectrumType": requested_type,
         "source": str(source),
@@ -432,10 +479,16 @@ def op_finalize(args: dict[str, Any]) -> dict[str, Any]:
     # with the archive written last, a failing hit table left no archive at all, and the
     # tool layer then deleted the only remaining copy.)
     if raw_path is not None:
-        report_module.write_text_file(text, raw_path)
+        try:
+            report_module.write_text_file(text, raw_path)
+        except report_module.ArtifactExists as error:
+            raise _conflict(error.path) from error
 
     if hits_path is not None:
-        report_module.write_hits_csv(parsed, hits_path)
+        try:
+            report_module.write_hits_csv(parsed, hits_path)
+        except report_module.ArtifactExists as error:
+            raise _conflict(error.path) from error
 
     rendered = report_module.render_report(
         run_id=str(args.get("runId", "")),
@@ -448,12 +501,18 @@ def op_finalize(args: dict[str, Any]) -> dict[str, Any]:
         peak_list=[tuple(pair) for pair in args.get("topPeaks") or []],
     )
     if report_path is not None:
-        report_module.write_report(rendered, report_path)
+        try:
+            report_module.write_report(rendered, report_path)
+        except report_module.ArtifactExists as error:
+            raise _conflict(error.path) from error
 
     if snapshot and args.get("snapshotPath"):
         snapshot_path = pathlib.Path(str(args["snapshotPath"]))
-        snapshot_path.parent.mkdir(parents=True, exist_ok=True)
-        snapshot_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            with report_module.open_new(snapshot_path, "utf-8") as handle:
+                handle.write(json.dumps(snapshot, ensure_ascii=False, indent=2))
+        except report_module.ArtifactExists as error:
+            raise _conflict(error.path) from error
 
     return {
         "runId": args.get("runId"),

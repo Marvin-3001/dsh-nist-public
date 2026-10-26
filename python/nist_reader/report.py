@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import csv
 import pathlib
-from typing import Any, Iterable, Mapping, Sequence
+from typing import IO, Any, Iterable, Mapping, Sequence
 
 from .parse_result import SearchResult
 
@@ -26,12 +26,40 @@ HIT_COLUMNS = [
 QUOTED_PEAKS = 10
 
 
+class ArtifactExists(Exception):
+    """An artifact of this run already exists, so nothing was written.
+
+    Carries the path rather than a message: the worker names the conflict, and the Node
+    layer only sees the stable code.
+    """
+
+    def __init__(self, path: pathlib.Path) -> None:
+        super().__init__(str(path))
+        self.path = path
+
+
+def open_new(path: pathlib.Path, encoding: str) -> IO[str]:
+    """Open one of a run's artifacts for exclusive creation.
+
+    ``"x"`` fails instead of truncating when the name is taken, which is the point: every
+    artifact is named after the run id, and the run id is what an error message and the
+    report cite — replacing the file would silently swap the thing being cited. A failure
+    to create the parent directory is left as the ``OSError`` it is, so "this directory is
+    not usable" is never reported as "this run id is taken".
+    """
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        return path.open("x", encoding=encoding, newline="")
+    except FileExistsError as error:
+        raise ArtifactExists(path) from error
+
+
 def write_hits_csv(result: SearchResult, path: pathlib.Path) -> pathlib.Path:
     """Write the complete hit table. Written even when there are no hits, so the
     file's existence never has to be interpreted."""
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="", encoding="utf-8") as handle:
+    with open_new(path, "utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=HIT_COLUMNS)
         writer.writeheader()
         for hit in result.hits:
@@ -219,14 +247,14 @@ def render_report(
 def write_text_file(text: str, path: pathlib.Path) -> pathlib.Path:
     """Write a text artifact (the raw NIST output, kept verbatim for audit)."""
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="latin-1")
+    with open_new(path, "latin-1") as handle:
+        handle.write(text)
     return path
 
 
 def write_report(text: str, path: pathlib.Path) -> pathlib.Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    with open_new(path, "utf-8") as handle:
+        handle.write(text)
     return path
 
 
