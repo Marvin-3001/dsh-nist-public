@@ -30,12 +30,13 @@ param(
     [string]$Dest,
     # Which saved profile to activate: 'ei' (Mode=1/Type=1) or 'msms' (Mode=2/Type=6).
     [ValidateSet('ei', 'msms')][string]$Profile = 'ei',
-    # The one library directory this profile searches (a directory name under
-    # Library Directory, or a full path). Every non-empty Library_n slot is set to it.
+    # The one library this profile searches, by directory *name* under Library Directory.
+    # A full path is accepted and reduced to its last segment: NIST's [Libraries] entries are
+    # names, and writing a path into Library_n makes the profile search nothing.
     [Parameter(Mandatory = $true)][string]$Library,
-    # Optional library family for auto selection: mainlib, hr, lr, apci.
+    # Library family for auto selection: mainlib, hr, lr, apci.
     # EI defaults to mainlib; a Tandem profile should state hr/lr/apci.
-    [string]$Family,
+    [ValidateSet('mainlib', 'hr', 'lr', 'apci')][string]$Family,
     # Profile key in the plugin config. Defaults to "<Profile>-<Library>".
     [string]$Name,
     # Hits the report may contain. NIST's profile default is 2.
@@ -58,7 +59,33 @@ function Fail([string]$Message) {
 function Info([string]$Message) { Write-Host "  $Message" }
 function Step([string]$Message) { Write-Host ""; Write-Host $Message -ForegroundColor Cyan }
 
-if (-not $Name) { $Name = "$Profile-$Library" }
+# Which side/family a library directory name belongs to. Empty means "this script cannot
+# tell" (a user library), which is reported, never guessed.
+function Get-LibraryFamily([string]$Name) {
+    $lower = $Name.ToLowerInvariant()
+    if ($lower -eq 'mainlib' -or $lower -eq 'replib' -or $lower -eq 'nist_ri') { return 'ei' }
+    if ($lower.StartsWith('hr_msms')) { return 'hr' }
+    if ($lower.StartsWith('lr_msms')) { return 'lr' }
+    if ($lower.StartsWith('apci_msms')) { return 'apci' }
+    if ($lower.Contains('_msms')) { return 'tandem' }
+    return ''
+}
+
+# `[Libraries] Library_n` holds a library NAME resolved against [MAIN] Library Directory;
+# every measured NIST profile writes a name. So a path is reduced to its last segment here
+# and the reduction is reported, rather than written into the INI as-is.
+$libraryLeaf = Split-Path -Leaf ($Library.TrimEnd('\', '/'))
+if (-not $libraryLeaf) { Fail "-Library '$Library' does not end in a library name." }
+if ($libraryLeaf -ne $Library) {
+    Info "-Library '$Library' is a path; using the library name '$libraryLeaf' (that is what Library_n holds)."
+}
+# ValidateSet is case-insensitive but does not normalize, and both consumers are
+# case-sensitive: the INI build looks the profile up in a dict, and the plugin config's
+# libraryFamily enum is lowercase. `-Profile EI` / `-Family HR` would otherwise bind fine and
+# then fail in the build, or print a `libraryFamily: HR` that auto never matches.
+$Profile = $Profile.ToLowerInvariant()
+if ($Family) { $Family = $Family.ToLowerInvariant() }
+if (-not $Name) { $Name = "$Profile-$libraryLeaf" }
 if ($Name -match '[\r\n"]') { Fail '-Name must be a single line without double quotes (it is a YAML key).' }
 if (-not $Family -and $Profile -eq 'ei') { $Family = 'mainlib' }
 if ($Hits -lt 1) { Fail "-Hits must be at least 1." }
@@ -115,6 +142,32 @@ if (-not $Family) {
     Info 'set -Family hr|lr|apci for a Tandem profile, or add libraryFamily by hand.'
 }
 
+# The profile's spectrum type and the library it searches have to agree. This is the
+# failure that returns "No Hits found" for every spectrum, including references, with no
+# error anywhere, so it is refused at build time instead of being left for the search.
+$libraryFamily = Get-LibraryFamily $libraryLeaf
+if ($Profile -eq 'ei' -and $libraryFamily -and $libraryFamily -ne 'ei') {
+    Fail ("-Profile ei cannot use '$libraryLeaf' (a $libraryFamily library): NIST returns " +
+        "'No Hits found' for every EI spectrum searched against Tandem libraries.")
+}
+if ($Profile -eq 'msms' -and $libraryFamily -eq 'ei') {
+    Fail ("-Profile msms cannot use '$libraryLeaf' (an EI library): NIST returns " +
+        "'No Hits found' for every Tandem spectrum searched against EI libraries.")
+}
+if ($Profile -eq 'ei' -and $Family -and $Family -ne 'mainlib') {
+    Fail "-Profile ei goes with -Family mainlib (or no -Family); '$Family' is a Tandem family."
+}
+if ($Family -and $Family -ne 'mainlib') {
+    if (-not $libraryFamily) {
+        Write-Host "WARNING: the family of '$libraryLeaf' cannot be told from its name;" -ForegroundColor Yellow
+        Info "declaring -Family $Family makes auto depend on a value this script cannot verify."
+    } elseif ($libraryFamily -ne $Family -and $libraryFamily -ne 'tandem') {
+        Fail "-Family $Family does not match '$libraryLeaf' (a $libraryFamily library)."
+    } elseif ($libraryFamily -eq 'tandem') {
+        Write-Host "WARNING: '$libraryLeaf' is a Tandem library, but its hr/lr/apci family cannot be told from the name." -ForegroundColor Yellow
+    }
+}
+
 if (-not $Dest) { $Dest = "$Source-runtime-$Name" }
 $sourceFull = [IO.Path]::GetFullPath($Source).TrimEnd('\')
 $destFull = [IO.Path]::GetFullPath($Dest).TrimEnd('\')
@@ -143,7 +196,7 @@ $buildArgs = @(
     '-B', '-m', 'nist_reader.profile_build',
     '--template', $template,
     '--profile', $Profile,
-    '--library', $Library,
+    '--library', $libraryLeaf,
     '--hits', "$Hits"
 )
 
@@ -191,8 +244,12 @@ $env:DSH_NIST_DEST = $new
 $env:DSH_NIST_PROFILE = $Profile
 $env:DSH_NIST_HITS = "$Hits"
 $env:DSH_NIST_NAME = $Name
+$env:DSH_NIST_FAMILY = $Family
 $env:DSH_NIST_LIBS = (($verifiedLibraries | ForEach-Object { $_.FullName }) -join [IO.Path]::PathSeparator)
-& $python -B -m nist_bridge --preflight
+# `--static`: this verifies the copy, not the machine's current state. Without it a NIST
+# MS Search window open on the desktop would fail the concurrency check and the freshly
+# built copy would be deleted as "verification failed".
+& $python -B -m nist_bridge --preflight --static
 if ($LASTEXITCODE -ne 0) {
     Remove-Item -LiteralPath $new -Recurse -Force
     Fail "verification failed with exit code $LASTEXITCODE; '$new' was removed."

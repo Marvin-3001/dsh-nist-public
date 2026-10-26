@@ -37,6 +37,10 @@ class Acquisition:
 
     ``error`` is set when the header could not be read or the input is not mzML.
     An empty ``ionization`` with no error means the file simply does not record it.
+
+    ``not_applicable`` separates "this input type cannot carry the metadata at all" (a
+    single-spectrum peak CSV) from "the header was there and could not be read": the first
+    is answered by passing ``profile=``, the second by looking at the file.
     """
 
     ionization: tuple[str, ...] = ()
@@ -44,6 +48,7 @@ class Acquisition:
     instrument_models: tuple[str, ...] = ()
     source_file: str | None = None
     error: str | None = None
+    not_applicable: bool = False
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -52,6 +57,7 @@ class Acquisition:
             "instrumentModels": list(self.instrument_models),
             "sourceFile": self.source_file,
             "error": self.error,
+            "notApplicable": self.not_applicable,
         }
 
 

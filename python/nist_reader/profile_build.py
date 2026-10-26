@@ -89,6 +89,16 @@ def plan(
     library = library.strip()
     if not library:
         raise BuildError("BUILD_BAD_LIBRARY", "library must be a non-empty name")
+    # `[Libraries] Library_n` holds a library NAME resolved against `[MAIN] Library
+    # Directory`; every measured NIST profile writes a name. A value containing a path
+    # separator cannot resolve there, and the search then returns "No Hits found" for every
+    # spectrum with no error — so a path is refused here rather than written out.
+    if "\\" in library or "/" in library or ":" in library:
+        raise BuildError(
+            "BUILD_BAD_LIBRARY",
+            f"library {library!r} looks like a path. Library_n holds the library name under "
+            "[MAIN] Library Directory; pass the name (for example 'mainlib'), not its path.",
+        )
     if hits <= 0:
         raise BuildError("BUILD_BAD_HITS", "hits must be positive")
 

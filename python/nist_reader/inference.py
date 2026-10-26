@@ -32,13 +32,15 @@ _REFUSAL_CODES = {
 
 @dataclass(frozen=True)
 class ScanFacts:
-    """The selected scan facts the decision needs."""
+    """The selected scan facts the decision needs.
+
+    Only what a rule actually reads lives here: the level, the precursor and the retention
+    time (which is quoted in the evidence). The file's MS1/MS2 counts travel separately,
+    because they describe the file rather than the selected scan.
+    """
 
     ms_level: int | None
-    ms_levels: tuple[int, ...] = ()
     precursor_mz: float | None = None
-    peak_count: int = 0
-    polarity: str | None = None
     retention_time_min: float | None = None
 
 
@@ -111,7 +113,8 @@ def _family_of_analyzers(analyzers: tuple[str, ...]) -> str | None:
 def _evidence(acquisition: Acquisition, scan: ScanFacts, file_ms1: int, file_ms2: int) -> tuple[str, ...]:
     lines: list[str] = []
     if acquisition.error is not None:
-        lines.append(f"metadata: unreadable ({acquisition.error})")
+        label = "not recorded by this input type" if acquisition.not_applicable else "unreadable"
+        lines.append(f"metadata: {label} ({acquisition.error})")
     else:
         lines.append(
             "ionization: " + (", ".join(acquisition.ionization) if acquisition.ionization else "not recorded")
@@ -183,7 +186,9 @@ def infer(
     if acquisition.error is not None:
         return _refusal(
             "no-metadata",
-            "the acquisition metadata could not be read",
+            "this input type records no acquisition metadata"
+            if acquisition.not_applicable
+            else "the acquisition metadata could not be read",
             evidence,
             ("pass profile=<name> explicitly",),
         )

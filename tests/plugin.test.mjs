@@ -155,7 +155,62 @@ test('composition rejects an iniPath outside the runtime copy', () => {
         ...makeConfig(runtime),
         iniPath: join(runtime.root, 'settings_EI.INI'),
       }),
-      /is not inside workDir/,
+      /is not the runtime copy's own nistms.ini/,
+    )
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('composition rejects a same-directory INI that is not the runtime one', () => {
+  const runtime = makeRuntime()
+  try {
+    // Every copy built by prepare-runtime.ps1 also holds settings_EI.INI /
+    // settings_MSMS.INI / settings_PEP.INI (NIST's own saved profiles are plain
+    // top-level files), and the automation opens only nistms.ini. Accepting one of those
+    // reports a profile the search never runs under: every spectrum then returns
+    // "No Hits found" with no error.
+    writeFileSync(join(runtime.programDir, 'settings_EI.INI'), '')
+    assert.throws(
+      () => apply(makeContext().ctx, {
+        ...makeConfig(runtime),
+        iniPath: join(runtime.programDir, 'settings_EI.INI'),
+      }),
+      /is not the runtime copy's own nistms.ini/,
+    )
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('composition accepts the runtime INI under the case the filesystem uses', () => {
+  if (process.platform !== 'win32') return
+  const runtime = makeRuntime()
+  try {
+    // `nistms.INI` and `nistms.ini` are one file on Windows; refusing it would turn a
+    // spelling difference into a deployment error.
+    const { ctx } = makeContext()
+    apply(ctx, { ...makeConfig(runtime), iniPath: join(runtime.programDir, 'NISTMS.INI') })
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('composition rejects two profiles that share one runtime copy', () => {
+  const runtime = makeRuntime()
+  try {
+    // One profile is one copy: the copy's own nistms.ini is what makes it a profile, so
+    // two profiles on one copy cannot search different libraries — and the second one's
+    // declared family would be a claim about a file it does not own.
+    assert.throws(
+      () => apply(makeContext().ctx, {
+        defaultProfile: 'a',
+        profiles: {
+          a: profileOf(runtime, 'a', 'ei', 'mainlib'),
+          b: profileOf(runtime, 'b', 'ei', 'mainlib'),
+        },
+      }),
+      /both use workDir/,
     )
   } finally {
     runtime.cleanup()
@@ -1291,7 +1346,10 @@ test('nist_check lists every profile and what auto can choose', async () => {
     assert.deepEqual(value.auto.families.sort(), ['hr', 'mainlib'])
     assert.match(value.auto.note, /auto can choose/)
     assert.equal(value.libraryRoot, null)
-    assert.deepEqual(value.installedLibraries, [])
+    // `null`, not `[]`: the stub preflight reports no library facts at all, which means
+    // "could not find out" — "none installed" is a different answer and must not be
+    // inferred from a missing key.
+    assert.equal(value.installedLibraries, null)
 
     await assert.rejects(
       () => check.execute({ profile: 'auto' }, { signal: undefined }),
@@ -1304,5 +1362,138 @@ test('nist_check lists every profile and what auto can choose', async () => {
   } finally {
     ei.cleanup()
     msms.cleanup()
+  }
+})
+
+test('nist_check forwards the declared library family to the preflight', async () => {
+  const ei = makeRuntime()
+  const msms = makeRuntime()
+  try {
+    const stub = stubSearchBridge(ei)
+    const tools = buildTools(stub.bridge, makeProfilesConfig(ei, msms), undefined, { spawn: () => ({}) })
+    const check = tools.find((tool) => tool.name === CHECK_TOOL_NAME)
+    await check.execute({ profile: 'msms-hr' }, { signal: undefined })
+    const entry = stub.calls.find(([name]) => name === 'preflight')
+    // Without this value the preflight cannot compare the declaration with the libraries
+    // the INI lists, and a Tandem profile built around the EI library passes every check.
+    assert.equal(entry[1].libraryFamily, 'hr')
+  } finally {
+    ei.cleanup()
+    msms.cleanup()
+  }
+})
+
+test('a dry run reports a failing preflight instead of throwing', async () => {
+  const runtime = makeRuntime()
+  try {
+    let spawned = false
+    const stub = stubSearchBridge(runtime, {
+      preflight: {
+        ok: false,
+        checks: [{
+          name: 'libraries-family',
+          status: 'fail',
+          detail: 'the profile is Tandem but [Libraries] lists EI libraries: mainlib',
+          fix: 'rebuild the profile around a Tandem library',
+        }],
+        profile: {},
+      },
+    })
+    const tools = buildTools(stub.bridge, makeConfig(runtime), undefined, {
+      spawn: () => { spawned = true; return { pid: 1 } },
+    })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    const value = await search.execute({ source: 'x.csv', dryRun: true }, { signal: undefined })
+    // The dry run exists to show what would be used; throwing away the checks is exactly
+    // what the caller came for. The verdict travels in the payload instead.
+    assert.equal(value.dryRun, true)
+    assert.equal(value.ok, false)
+    assert.equal(value.failures.length, 1)
+    assert.match(value.failures[0].detail, /mainlib/)
+    assert.equal(typeof value.queryPath, 'string')
+    assert.equal(spawned, false)
+    const rendered = search.output.render({}, value)[0].text
+    assert.match(rendered, /NOT ready/)
+    assert.match(rendered, /1 check\(s\) failed/)
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('a zero hit count is refused before the search slot is taken', async () => {
+  const runtime = makeRuntime()
+  try {
+    const stub = stubSearchBridge(runtime)
+    const tools = buildTools(stub.bridge, makeConfig(runtime), undefined, { spawn: () => ({}) })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    await assert.rejects(
+      () => search.execute({ source: 'x.csv', topN: 0 }, { signal: undefined }),
+      (error) => {
+        assert.equal(error.code, 'BAD_ARG')
+        assert.match(error.message, /topN/)
+        return true
+      },
+    )
+    assert.deepEqual(stub.calls, [], 'a bad count must not write a query or run a preflight')
+
+    const check = tools.find((tool) => tool.name === CHECK_TOOL_NAME)
+    await assert.rejects(
+      () => check.execute({ topN: 0 }, { signal: undefined }),
+      (error) => {
+        assert.equal(error.code, 'BAD_ARG')
+        return true
+      },
+    )
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('an explicit query name reaches the MSP build', async () => {
+  const runtime = makeRuntime()
+  try {
+    const stub = stubSearchBridge(runtime)
+    const tools = buildTools(stub.bridge, makeConfig(runtime), undefined, { spawn: () => ({}) })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    await search.execute(
+      { source: 'x.csv', name: 'sample RT3.0319 MS2', dryRun: true },
+      { signal: undefined },
+    )
+    const entry = stub.calls.find(([name]) => name === 'prepareQuery')
+    assert.equal(entry[1].name, 'sample RT3.0319 MS2')
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('auto without a settled family records why the profile was chosen', async () => {
+  const runtime = makeRuntime()
+  try {
+    const stub = stubSearchBridge(runtime, {
+      inference: {
+        verdict: 'msms',
+        spectrumType: 'msms',
+        libraryFamily: null,
+        confidence: 'supported',
+      },
+    })
+    // One Tandem profile that declares no family: it is usable only because it is the
+    // only one, and the snapshot has to say so instead of implying the evidence picked it.
+    const config = {
+      defaultProfile: 'msms-any',
+      profiles: { 'msms-any': profileOf(runtime, 'msms-any', 'msms') },
+      searchTimeoutS: 2,
+      graceMs: 100,
+    }
+    const tools = buildTools(stub.bridge, config, undefined, { spawn: () => ({}) })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    const value = await search.execute(
+      { source: 'x.csv', profile: 'auto', dryRun: true },
+      { signal: undefined },
+    )
+    assert.equal(value.profile.name, 'msms-any')
+    assert.match(value.warnings.join(' '), /did not settle a library family/)
+  } finally {
+    runtime.cleanup()
   }
 })

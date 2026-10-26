@@ -111,6 +111,23 @@ class PlanTests(unittest.TestCase):
             profile_build.plan(source, profile="ei", library="mainlib", hits=10)
         self.assertEqual(caught.exception.code, "BUILD_KEY_MISSING")
 
+    def test_a_library_path_is_refused(self):
+        # `Library_n` holds a library NAME under [MAIN] Library Directory. A path cannot
+        # resolve there, and the profile then searches nothing while every check passes.
+        for path in (r"D:\NIST\mainlib", "D:/NIST/mainlib", r"..\mainlib"):
+            with self.subTest(path=path):
+                with self.assertRaises(profile_build.BuildError) as caught:
+                    profile_build.plan(template(), profile="ei", library=path, hits=10)
+                self.assertEqual(caught.exception.code, "BUILD_BAD_LIBRARY")
+
+    def test_a_library_name_containing_a_hash_is_accepted(self):
+        # NIST writes `hr_msms_nist#2`; only path separators and drives are refused.
+        result = profile_build.plan(
+            template(), profile="msms", library="hr_msms_nist#2", hits=10,
+        )
+        self.assertEqual(result.values["Library"], "hr_msms_nist#2")
+        self.assertIn("Library_0=hr_msms_nist#2", result.text)
+
     def test_duplicate_search_options_only_the_first_is_changed(self):
         result = profile_build.plan(template(), profile="ei", library="mainlib", hits=10)
         self.assertIn("Automatic=1", result.text)

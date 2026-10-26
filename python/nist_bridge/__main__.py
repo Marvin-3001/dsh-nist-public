@@ -73,7 +73,7 @@ def _dispatch(request: Any) -> dict[str, Any]:
         return {"id": request_id, "ok": False, "error": {"code": code, "message": message}}
 
 
-def _run_preflight_cli() -> int:
+def _run_preflight_cli(static_only: bool = False) -> int:
     """Environment check as a one-shot command, driven by the environment.
 
     Exists so a setup script can verify a runtime copy without embedding Python in
@@ -84,6 +84,13 @@ def _run_preflight_cli() -> int:
       DSH_NIST_HITS      requested hit count
       DSH_NIST_LIBS      library directories, separated by os.pathsep
       DSH_NIST_NAME      optional profile name, recorded in the report
+      DSH_NIST_FAMILY    optional declared library family (mainlib/hr/lr/apci)
+
+    ``static_only`` answers "is this copy well built?", not "can a search start right
+    now". The two differ in exactly one check: ``concurrency`` (a live ``nistms.exe``)
+    depends on what else is running on the machine, so a build must not be thrown away —
+    or reported as "verification failed" — because the operator happens to have NIST MS
+    Search open. The check is still printed, marked as not blocking.
     """
 
     import os
@@ -107,23 +114,33 @@ def _run_preflight_cli() -> int:
             "topN": int(os.environ.get("DSH_NIST_HITS", "10")),
             "profileName": os.environ.get("DSH_NIST_NAME") or None,
             "runtimeDir": str(program_dir),
+            "libraryFamily": os.environ.get("DSH_NIST_FAMILY") or None,
         })
     except Exception as error:  # noqa: BLE001 - the CLI reports, it does not crash
         print(f"preflight could not run: {type(error).__name__}: {error}", file=sys.stderr)
         return 3
 
+    # Checks that describe the machine's current state rather than the copy being built.
+    runtime_checks = {"concurrency"}
+    blocking = []
     for check in report["checks"]:
-        print(f"[{check['status'].upper():4}] {check['name']}: {check['detail']}")
+        line = f"[{check['status'].upper():4}] {check['name']}: {check['detail']}"
+        if static_only and check["status"] == "fail" and check["name"] in runtime_checks:
+            line += "  (not blocking: a runtime check, not a property of this copy)"
+        elif check["status"] == "fail":
+            blocking.append(check)
+        print(line)
         if check["fix"]:
             print(f"         -> {check['fix']}")
-    return 0 if report["ok"] else 3
+    return 0 if not blocking else 3
 
 
 def main() -> int:
     """Serve until stdin closes, or run the one-shot preflight."""
 
-    if "--preflight" in sys.argv[1:]:
-        return _run_preflight_cli()
+    arguments = sys.argv[1:]
+    if "--preflight" in arguments:
+        return _run_preflight_cli(static_only="--static" in arguments)
 
     sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     sys.stdout.reconfigure(encoding="utf-8")

@@ -169,6 +169,34 @@ class DecideTests(unittest.TestCase):
         self.assertIsInstance(payload["evidence"], list)
         self.assertIsNone(payload["spectrumType"])
 
+    def test_a_peak_csv_says_its_input_type_carries_no_metadata(self):
+        # "This kind of input has no metadata" and "the metadata could not be read" lead to
+        # different advice (pass profile= vs look at the file), so they must not share a
+        # sentence. The old wording told a CSV user the file had failed to be read.
+        result = infer(
+            Acquisition(
+                error="a single-spectrum peak CSV records no acquisition metadata",
+                not_applicable=True,
+            ),
+            ScanFacts(ms_level=None),
+        )
+        self.assertEqual(result.verdict, "no-metadata")
+        self.assertIn("records no acquisition metadata", result.reason)
+        self.assertNotIn("could not be read", result.reason)
+        self.assertTrue(
+            any("not recorded by this input type" in line for line in result.evidence),
+            result.evidence,
+        )
+
+    def test_an_unreadable_header_still_says_it_could_not_be_read(self):
+        result = infer(
+            Acquisition(error="ParseError: not well-formed (invalid token)"),
+            ScanFacts(ms_level=1),
+        )
+        self.assertEqual(result.verdict, "no-metadata")
+        self.assertIn("could not be read", result.reason)
+        self.assertTrue(any("unreadable" in line for line in result.evidence), result.evidence)
+
     def test_successful_as_dict_has_no_code(self):
         payload = infer(ei_acq(), ScanFacts(ms_level=1)).as_dict()
         self.assertNotIn("code", payload)

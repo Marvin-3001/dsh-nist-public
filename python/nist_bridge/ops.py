@@ -72,6 +72,11 @@ def new_run_id(now: _datetime.datetime | None = None) -> str:
     return f"r{stamp}"
 
 
+#: How many of the strongest peaks are quoted in the report and the tool result. The full
+#: peak list is never quoted — it is the input file, and its path is in the snapshot.
+QUOTED_PEAKS = 10
+
+
 def _run_layout(scratch_dir: pathlib.Path, run_id: str) -> dict[str, pathlib.Path]:
     """Where one run's files go, relative to the call's output directory.
 
@@ -131,6 +136,8 @@ def op_preflight(args: dict[str, Any]) -> dict[str, Any]:
         work_dir_probe_error=args.get("workDirProbeError"),
         profile_name=args.get("profileName") if isinstance(args.get("profileName"), str) else None,
         runtime_dir=args.get("runtimeDir") if isinstance(args.get("runtimeDir"), str) else None,
+        library_family=args.get("libraryFamily") if isinstance(args.get("libraryFamily"), str) else None,
+        self_search_in_progress=args.get("selfSearchInProgress") is True,
     )
     return result.as_dict()
 
@@ -209,16 +216,14 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
             acquisition_module.read_acquisition(source)
             if source_kind == "mzml"
             else acquisition_module.Acquisition(
-                error="a single-spectrum peak CSV records no acquisition metadata"
+                error="a single-spectrum peak CSV records no acquisition metadata",
+                not_applicable=True,
             )
         )
         supplied_precursor = float(precursor_from_args) if precursor_from_args is not None else None
         scan_facts = inference_module.ScanFacts(
             ms_level=selected.ms_level,
-            ms_levels=tuple(selected.ms_levels),
             precursor_mz=selected.precursor_mz if selected.precursor_mz is not None else supplied_precursor,
-            peak_count=selected.peak_count,
-            polarity=selected.polarity,
             retention_time_min=selected.retention_time_min,
         )
         inference = inference_module.infer(
@@ -285,10 +290,6 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
             name=name,
             peaks=list(zip(selected.mz, selected.intensity)),
             precursor_mz=precursor,
-            comment=args.get("comment"),
-            formula=args.get("formula"),
-            mw=_optional(args, "mw", (int, float)),
-            cas=args.get("cas"),
             peak_budget_bytes=peak_budget_bytes,
         )
     except msp_module.MspError as error:
@@ -370,7 +371,7 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
             "basePeakMz": selected.base_peak_mz,
             "basePeakIntensity": selected.base_peak_intensity,
         },
-        "topPeaks": [[mz, intensity] for mz, intensity in selected.top_peaks(int(args.get("quotePeaks", 10)))],
+        "topPeaks": [[mz, intensity] for mz, intensity in selected.top_peaks(QUOTED_PEAKS)],
         "warnings": warnings,
     }
 

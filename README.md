@@ -18,7 +18,7 @@
 
 | 工具 | 作用 |
 |---|---|
-| `nist_check` | 只做环境预检，不检索：运行副本是否完整、档位（EI / Tandem）与请求是否一致、自动检索是否开启、命中上限、档位列出的库、已核对的库目录、库根与已安装库目录、是否已有 NIST 实例在跑；并列出所有已部署档位与 `auto` 能选什么 |
+| `nist_check` | 只做环境预检，不检索：运行副本是否完整、档位（EI / Tandem）与请求是否一致、自动检索是否开启、命中上限、档位列出的库、**列出的库是否属于该档位的谱型与声明的库族**、已核对的库目录、库根与已安装库目录（列不出来时 `installedLibraries` 为 `null`，不是空数组）、是否已有 NIST 实例在跑（本插件自己的检索进行中时降为警告）；并列出所有已部署档位与 `auto` 能选什么 |
 | `nist_search` | 主流程：选谱 → 写 MSP 查询谱 → 驱动 NIST 检索 → 落盘 `hits.csv` + `report.md`。`profile="auto"` 可按数据自动选档位，`dryRun=true` 可只预览选择 |
 | `nist_hits` | 只重新解析一份已存在的 NIST 结果文件（不启动 NIST），用于补报告或复读历史结果 |
 
@@ -84,10 +84,19 @@ NIST 的自动化会在**程序目录**里写定位文件与结果文件，所�
 - `[MAIN] Mode` 与 `[Search Options] Type`（按 `-Profile`：`ei` = 1/1，`msms` = 2/6）；
 - `Automatic=1`（NIST 的 Tandem 模板自带 `Automatic=0`，原样用会“导入但不检索”）；
 - `Hits to Print`（按 `-Hits`；NIST 模板默认只有 2）；
-- `[Libraries]` 的**每一个非空** `Library_n` 槽位 = `-Library`。
+- `[Libraries]` 的**每一个非空** `Library_n` 槽位 = `-Library`（**库名**，不是路径）。
 
 `Order_n` 与其余行逐字节不变（含换行）；构建后会读回并核对行数、CRLF 数、非目标行与这几个值，
 再用插件自己的预检核对一遍，任一硬项不合格即退出并删掉半成品。
+
+**库必须与档位同侧**：`-Profile ei` 配 `mainlib` / `replib`，`-Profile msms` 配
+`hr_msms_nist.001` / `lr_msms_nist.001` / `apci_msms_nist.001`，并在给了 `-Family` 时与之一致。
+不一致会在构建阶段直接拒绝——这两种错配都表现为“每张谱都无命中、且不报错”，留给检索阶段发现
+就等于把错误写进档案。用户自己的库（名字里不含 `_msms`）不会被猜，只给一条“这个脚本无法核对”
+的提示。
+
+**预检的并发项在构建阶段不阻断**：`prepare-runtime.ps1` 用 `--preflight --static` 核对副本本身，
+所以哪怕你正开着 NIST MS Search 也能建副本；`nist_check` 的并发检查照旧生效。
 
 **`-Library` 是单数**：NIST 的自动化一次只落在清单里的一个槽位（MS Search 3.0 实测），把多个
 库名写进一个档位只会制造“我在查多个库”的错觉。把**所有**非空槽位填成同一个库，则“有效槽位是
@@ -99,10 +108,13 @@ NIST 的自动化会在**程序目录**里写定位文件与结果文件，所�
 |---|---|
 | `-Dest` | 副本位置；默认 `<Source>-runtime-<Name>` |
 | `-Name` | 档位名（配置里的键）；默认 `<Profile>-<Library>` |
-| `-Family` | 供自动选择匹配的库族：`mainlib` / `hr` / `lr` / `apci`。EI 默认 `mainlib`；Tandem 建议显式给 |
+| `-Family` | 供自动选择匹配的库族：`mainlib` / `hr` / `lr` / `apci`（大小写自动归一；不在枚举里的值会被参数校验拒绝）。EI 默认 `mainlib`；Tandem 建议显式给 |
 | `-Force` | 覆盖已存在的副本；旧副本先改名为 `<Dest>.bak-<时间戳>`，不直接删 |
 | `-DryRun` | 只打印会改的行，不复制、不写盘、不预检 |
 | `-LibraryDirs` | **要核对**的库目录，默认就是 `-Library` 指向的目录。它只决定预检核对哪几个目录，不决定检索范围 |
+
+`-Library` 只接受**库名**；传一个完整路径时脚本取它的最后一段并打印一行提示（`Library_n`
+里写的也是这个名字，写路径会让档位什么都检索不到）。
 
 副本通过自己的 `nistms.ini` 里那条**绝对路径** `Library Directory` 读原库，所以**不需要复制库文件**。
 
@@ -162,7 +174,7 @@ YAML 里写路径建议用正斜杠（`C:/NIST/mainlib`）或给含 `#`、空格
 | 档位的 `programPath` | 是 | **运行副本**里的 `nistms.exe`。指向 `nistms$.exe` 会被直接拒绝：它是负责单实例转交的启动器，自动化实现在 `nistms.exe` 里 |
 | 档位的 `workDir` | 是 | 运行副本目录；**必须**与 `programPath` 所在目录相同（见下） |
 | 档位的 `libraryDirs` | 是 | 要核对的库目录（本插件只读它们），每个应含 `LIBSIGN.MSD`。建议只写该档位检索的那个库 |
-| 档位的 `iniPath` | 否 | 副本的 `nistms.ini`；默认 `<workDir>/nistms.ini`。**必须位于 `workDir` 内**（见下） |
+| 档位的 `iniPath` | 否 | 副本自己的 `nistms.ini`；默认 `<workDir>/nistms.ini`。**必须是这个文件**——同目录里的 `settings_EI.INI` 之类不算（见下） |
 | 档位的 `topN` | 否 | 该档位报告显示多少条命中，默认取全局 `topN` |
 | `pythonPath` | 否 | 装了 `pymzML` 的解释器；默认用本仓库下的 `.venv`。**显式给出且路径不存在时装配期直接报错** |
 | `searchTimeoutS` | 否 | 等完成信号的时限，默认 300 秒 |
@@ -177,19 +189,22 @@ YAML 里写路径建议用正斜杠（`C:/NIST/mainlib`）或给含 `#`、空格
 会让“当前跑的是哪个副本”变得无法判定，装配期直接拒绝。
 
 配置在**装配时**校验：`programPath` 不存在或指向 `nistms$.exe`、`workDir` 与 `programPath` 不同目录、
-`iniPath` 落在 `workDir` 之外、`libraryDirs` 为空、`spectrumType` 取值非法、`defaultProfile` 不存在、
-`profiles` 与顶层路径混用、档位名重复或用了 `auto`、`pythonPath` 显式给出却不存在，
-都会**当场报错**，而不是等到第一次调用才失败。
+`iniPath` 不是 `<workDir>/nistms.ini`、两个档位共用同一个 `workDir`、`libraryDirs` 为空、
+`spectrumType` 取值非法、`defaultProfile` 不存在、`profiles` 与顶层路径混用、档位名重复或用了 `auto`、
+`pythonPath` 显式给出却不存在，都会**当场报错**，而不是等到第一次调用才失败。
 
-**下面两处位置必须是"自动化真正用的那个"，否则装配期就拒绝加载，预检里也会报 FAIL：**
+**下面三处必须是"自动化真正用的那个"，否则装配期就拒绝加载，预检里也会报 FAIL：**
 
 - **`workDir` 必须与 `programPath` 所在目录相同。** 自动化从**程序目录**里读定位文件 `AUTOIMP.MSD`，
   进程也以 `workDir` 为工作目录启动。指向别处 = 定位文件写进没人读的目录 → 检索徒劳等满
   `searchTimeoutS` 再报超时；指向**真实安装目录**还会往里写文件，违反"不污染安装"。
   > 这**不是** NIST 手册里 `WorkDir32` 指的那个目录，别按手册设。
-- **`iniPath` 必须位于 `workDir` 内。** 预检读的是你交给它的那份档案；如果那不是运行副本自己的
-  `nistms.ini`，它就会用别的文件的档位回一句"runtime profile is EI"，而检索实际跑在另一个档位上——
-  结果是每一张谱都"无命中"且不报错。预检会点名"你校验的是 X、而自动化读的是 Y"。
+- **`iniPath` 必须是 `<workDir>/nistms.ini` 这个文件。** 自动化只打开它。运行副本里同时还有 NIST
+  自己的 `settings_EI.INI` / `settings_MSMS.INI` / `settings_PEP.INI`，把 `iniPath` 指向其中任何一份，
+  预检就会用那份文件的档位回一句"runtime profile is EI"，而检索实际跑在另一个档位上——结果是每一张谱
+  都"无命中"且不报错。装配期会拒绝，预检会点名"你校验的是 X、而自动化读的是 Y"。
+- **一个档位一份副本。** 副本自己的 `nistms.ini` 才是"档位"，所以两个档位共用同一个 `workDir`
+  只会让其中一个的 `libraryFamily` 变成空话；装配期按 `workDir` 查重并拒绝。
 
 ## 使用
 
@@ -219,9 +234,13 @@ nist_hits    resultPath=C:/out/dsh-nist/logs/r20260101-120000.SRCRESLT.txt
 | `precursorMz` | MS/MS 的母离子 m/z；覆盖文件里读到的值 |
 | `mzMin` / `mzMax` / `minIntensity` / `minRelativePercent` | 提交前的峰过滤；`minRelativePercent` 按基峰百分比裁掉弱峰（默认 0 = 不裁） |
 | `mergeTolerance` | `window` 合并时视为同一峰的 m/z 跨度，默认 0.01 Da |
-| `peakBudgetBytes` | 提交谱**峰表块**的字节预算，默认 `140000`（NIST 声明的谱图上限）。超预算时按强度从最弱开始裁，报告写明裁了多少。调大不会突破 NIST 自己的限制（它仍会裁，而且那一刀不会被报告） |
-| `topN` | 报告显示多少条命中；默认取该档位的 `topN` |
+| `peakBudgetBytes` | 提交谱**峰表块**的字节预算，默认 `140000`（NIST 声明的谱图上限），最小 1000。超预算时按强度从最弱开始裁，报告写明裁了多少。调大不会突破 NIST 自己的限制（它仍会裁，而且那一刀不会被报告） |
+| `topN` | 报告显示多少条命中（至少 1）；默认取该档位的 `topN` |
+| `name` | 写进 MSP 与报告的查询名；省略时按“文件名 + RT + 级数”生成，这份自动名正是把一次检索追回到那张扫描的依据 |
 | `outputDir` | 产物目录（**本插件的产物根**）；默认是调用会话工作区的 `output/dsh-nist` |
+
+`topN` / `peakBudgetBytes` 的下限在调用层校验（参数 schema 只有类型与枚举，表达不了数值边界）：
+`topN=0` 会以 `BAD_ARG` 拒绝，而不是生成一份“有命中但没有标题”的报告。
 
 ### 自动选档位（`profile="auto"`）
 
@@ -244,6 +263,9 @@ MS 级别与母离子、以及文件里 MS1/MS2 的条数，按固定规则判�
   与构建命令；不会拿 EI 档位硬查。
 - 单库安装也能用：一个档位合法；`nist_check` 会说明“auto 只能选它”。数据不匹配时仍然报错，
   要强制使用只能显式 `profile=<名字>`。
+- **判定没给出库族时（`libraryFamily: null`，例如 ESI-MS2 但文件没写分析器）**：若该谱型只有一个
+  档位，就用它，并把"选它是因为它是唯一的、不是因为证据指向它"写进这次检索的 warnings；有多个档位
+  则报 `PROFILE_AMBIGUOUS`。
 - 峰表 CSV 没有元数据；`auto` 一律拒绝，显式 `profile=` 仍可查。
 
 几点行为约定：
@@ -273,11 +295,13 @@ MS 级别与母离子、以及文件里 MS1/MS2 的条数，按固定规则判�
   快照记的是**实际生效的值**（不只是显式传的那些）：`mode` / `windowMin` / `merge` / `mergeTolerance` /
   `mzMin` / `mzMax` / `minIntensity` / `minRelativePercent` / `peakBudgetBytes` / `name` 全部落在第 3 节，
   未给的记其默认值、未设上限的记 `null`。两个只差一个参数的检索，**快照必然不同**。
-  其中两项**当前没有对外开关**，快照里恒为默认值：`merge` 恒为 `sum`（`window` 只按强度**相加**合并），
-  `name` 恒为按"文件名 + RT + 级数"生成的查询名（级数无法确定时写 `MS?`）。
+  其中 `merge` **当前没有对外开关**，快照里恒为默认值 `sum`（`window` 只按强度**相加**合并）；
+  `name` 有参数（见上），省略时记的是按"文件名 + RT + 级数"生成的那个（级数无法确定时写 `MS?`）。
 - 档位里的事实都记在第 3 节的 `profile.` 行里，**含义各不相同**：
   - `profile.ProfileName` / `profile.RuntimeDir`：这次跑的是哪个档位、哪个运行副本；
   - `profile.Mode` / `Type` / `Automatic` / `Hits to Print` / `IniPath`：该副本 INI 的档位事实；
+  - `profile.LibraryFamily`：这次生效的库族声明（EI 缺省记 `mainlib`；Tandem 未声明时不出现）。
+    它是 `auto` 选档位的依据，预检会拿它与 `[Libraries]` 列出的库名交叉核对；
   - `profile.LibrariesListedInProfile`：`IniPath` 的 `[Libraries]` 里 `Library_n` **列出**的库名（数组，
     按 `n` 升序）。它不证明这些库存在或可用；
   - `profile.LibraryDirsVerifiedByPreflight`：预检**确认存在 `LIBSIGN.MSD`** 的目录（数组，按配置顺序）。
@@ -339,6 +363,9 @@ MS 级别与母离子、以及文件里 MS1/MS2 的条数，按固定规则判�
 - **`auto` 只做有证据的选择**：LC-MS1（只有 MS1 的 ESI/APCI）、EI-MS/MS、没写电离方式的 MS1、
   峰表 CSV 都会被拒绝并给出理由；要强行检索只能显式 `profile=<名字>`。判定依赖 mzML 头里的
   `instrumentConfiguration`，不写电离方式的文件会落到“证据不足”。
+- **`libraryFamily` 是配置里的声明，不是从库文件读出来的**：预检只能按库目录名核对（`hr_msms*` /
+  `lr_msms*` / `apci_msms*` / `mainlib` / `replib` / `nist_ri`）。用户自己的库名无法归类，此时只给
+  一条“无法核对”的警告，不会替你猜一个族——`auto` 仍按配置里的声明选，所以那个声明要你自己保证。
 - **一次检索只落在档位清单里的一个库上**（NIST MS Search 3.0 实测）：检索目标是 `nistms.ini` 的
   `[Libraries]` 里**第 3 个 `Library_n`** 指向的那个库；其余槽位填什么都不影响这次检索，该槽位为空时
   NIST 会完成导入却不写结果文件（插件报 `NO_RESULT_FILE`）。`prepare-runtime.ps1` 的 `-Library`
@@ -346,7 +373,8 @@ MS 级别与母离子、以及文件里 MS1/MS2 的条数，按固定规则判�
   **“这次到底搜了哪个库”以命中表的 `library` 列与报告里的库信息为准**，不是清单的长度。
 - **只做谱图检索**：按名称 / 分子式 / CAS 检索库属于 NIST GUI 的强项，本插件不做。
 - **检索期间机器上不能有另一个 NIST 实例**：运行中的实例会吞掉新的启动参数并让新进程立刻退出，
-  预检会检测并拒绝。
+  预检会检测并拒绝。例外只有一种：`nist_check` 不取检索锁，所以它可能在**本插件自己**的检索进行中
+  被调用；此时那条检查降为警告并说明"看到的实例多半是本插件自己的"，避免让人去关一个正在干活的进程。
 - **`nistms$.exe` 不作为入口**：它的职责是把调用转交给已在运行的实例（单实例转交），而本插件自己铺设定位文件、自行串行化检索，因此直接使用 `nistms.exe`——自动化实现就在它里面。
 - **报告正文是中文，Python 侧产生的警告条目是英文**：中文报告里会混有英文警告。它们不参与任何判据，
   只影响阅读。

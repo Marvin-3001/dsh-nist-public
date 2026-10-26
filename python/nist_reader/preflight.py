@@ -164,6 +164,37 @@ def listed_libraries(section: dict[str, str]) -> list[str]:
     return [name for _, name in sorted(found)]
 
 
+#: NIST's EI libraries. A Tandem profile listing one of these searches the wrong side.
+_EI_LIBRARY_NAMES = {"mainlib", "replib", "nist_ri"}
+
+#: Tandem library families whose directory names settle the family. NIST ships
+#: ``hr_msms_nist.001`` / ``lr_msms_nist.001`` / ``apci_msms_nist.001``.
+_TANDEM_PREFIXES = (("hr_msms", "hr"), ("lr_msms", "lr"), ("apci_msms", "apci"))
+
+
+def library_family_of(name: str) -> str | None:
+    """Classify one ``Library_n`` value by its directory name.
+
+    Returns ``"ei"``, ``"hr"``, ``"lr"`` or ``"apci"`` for a name NIST itself ships;
+    ``"tandem"`` for another ``*_msms*`` name (the Tandem side, but the resolution is not
+    settled by the name); ``None`` when this build cannot tell — a user library, whose
+    family only the deployment knows.
+
+    The ``tandem`` / ``None`` distinction is what lets the caller FAIL on a known
+    contradiction and only WARN on "cannot tell", as ``AGENTS.md`` §2 requires.
+    """
+
+    lowered = name.strip().lower()
+    if lowered in _EI_LIBRARY_NAMES:
+        return "ei"
+    for prefix, family in _TANDEM_PREFIXES:
+        if lowered.startswith(prefix):
+            return family
+    if "_msms" in lowered:
+        return "tandem"
+    return None
+
+
 def read_work_dir(win_ini: pathlib.Path) -> str | None:
     """The ``[NISTMS] WorkDir32`` value, if readable.
 
@@ -210,12 +241,13 @@ def running_nist_processes() -> tuple[list[str] | None, str | None]:
     return ["nistms.exe"], None
 
 
-def _same_directory(left: pathlib.Path, right: pathlib.Path) -> bool:
-    """Whether two paths name the same directory, compared the way this OS does.
+def _same_path(left: pathlib.Path, right: pathlib.Path) -> bool:
+    """Whether two paths name the same file or directory, compared the way this OS does.
 
-    ``normcase`` lower-cases on Windows and leaves case alone elsewhere, which is exactly
-    the difference between the two platforms' path comparison. Symlinks are deliberately
-    not resolved: the runtime copy is an ordinary directory.
+    ``resolve`` makes ``nistms.INI`` and ``nistms.ini`` one file on Windows without this
+    function having to know the platform's case rules; ``normcase`` lower-cases on Windows
+    and leaves case alone elsewhere. Symlinks are deliberately not resolved beyond that:
+    the runtime copy is an ordinary directory.
     """
 
     return os.path.normcase(str(left.resolve())) == os.path.normcase(str(right.resolve()))
@@ -238,7 +270,7 @@ def check_workdir_location(
     """
 
     program_dir = program_path.parent
-    if _same_directory(work_dir, program_dir):
+    if _same_path(work_dir, program_dir):
         report.add(
             "workdir-location", CheckStatus.OK,
             f"workDir is the program directory ('{program_dir}')",
@@ -266,9 +298,15 @@ def check_profile_source(
     copy's own INI, the report says "the runtime profile is EI" about a file NIST never
     opens — and every search then returns "No Hits found" for every spectrum, including
     references, with no error.
+
+    The comparison is on the **file**, not just its directory: a runtime copy also carries
+    ``settings_EI.INI`` / ``settings_MSMS.INI`` / ``settings_PEP.INI`` (NIST's own saved
+    profiles, copied in by the build), so "an INI in the right folder" is not the same file
+    as the one the automation opens.
     """
 
-    if _same_directory(ini_path.parent, work_dir):
+    expected = work_dir / DEFAULT_INI_NAME
+    if _same_path(ini_path, expected):
         report.add(
             "profile-source", CheckStatus.OK,
             f"the profile read is the runtime copy's own ('{ini_path}')",
@@ -277,9 +315,10 @@ def check_profile_source(
 
     report.add(
         "profile-source", CheckStatus.FAIL,
-        f"the profile checked is '{ini_path}', but the automation reads '{work_dir / DEFAULT_INI_NAME}'",
-        f"point iniPath at '{work_dir / DEFAULT_INI_NAME}', or omit it: validating a file NIST "
-        "never reads reports a profile the search will not actually run under",
+        f"the profile checked is '{ini_path}', but the automation reads '{expected}'",
+        f"point iniPath at '{expected}', or omit it: validating a file NIST never reads "
+        "reports a profile the search will not actually run under. An INI in the same folder "
+        "(for example settings_EI.INI) is still not the file the automation opens",
     )
 
 
@@ -384,6 +423,7 @@ def check_profile(
     *,
     profile_name: str | None = None,
     runtime_dir: str | None = None,
+    library_family: str | None = None,
 ) -> None:
     """INI profile agreement, automatic search, the hit ceiling, and the library facts."""
 
@@ -487,6 +527,7 @@ def check_profile(
     # whether these libraries exist, and whether NIST opens every one of them, are
     # separate questions and are not answered here.
     libraries = sections.get("Libraries")
+    listed: list[str] = []
     if libraries is None:
         report.add(
             "libraries-selection", CheckStatus.WARN,
@@ -509,6 +550,144 @@ def check_profile(
                 f"select the libraries to search in NIST MS Search (Libraries dialog), or fill "
                 f"Library_0=... in '{ini_path}'",
             )
+
+    if library_family:
+        report.profile["LibraryFamily"] = library_family
+    check_library_family(spectrum_type, listed, library_family, report)
+
+
+def check_library_family(
+    spectrum_type: str,
+    listed: list[str],
+    declared_family: str | None,
+    report: PreflightReport,
+) -> None:
+    """The libraries the profile lists must belong to the profile's own side/family.
+
+    Two independent contradictions, both silent at search time and both measured on NIST
+    MS Search 3.0:
+
+    * **profile type vs library side.** A Tandem profile (``Mode=2/Type=6``) that lists
+      ``mainlib`` searches an EI library: every spectrum, including reference compounds,
+      returns "No Hits found" with no error. This half needs no ``libraryFamily``, so it
+      also covers legacy profiles that declare none.
+    * **declared ``libraryFamily`` vs the listed names.** ``auto`` picks a profile by that
+      declaration, so a profile that declares ``hr`` while listing ``lr_msms_nist.001``
+      makes the decision wrong for every file that reaches it.
+
+    A user library whose name this build cannot classify is **not** a contradiction: the
+    verdict is WARN ("cannot verify"), never OK and never FAIL — asserting a family from a
+    name nobody documented is exactly the guess this plugin does not make.
+    """
+
+    if not listed:
+        # libraries-selection already warned; there is nothing to compare.
+        return
+
+    classified = {name: library_family_of(name) for name in listed}
+    known = {family for family in classified.values() if family is not None}
+    names = ", ".join(listed)
+
+    if spectrum_type == "ei":
+        wrong = [name for name, family in classified.items() if family not in (None, "ei")]
+        if wrong:
+            report.add(
+                "libraries-family", CheckStatus.FAIL,
+                f"the profile is EI but [Libraries] lists Tandem libraries: {', '.join(wrong)}",
+                "rebuild the profile around an EI library (README: prepare-runtime.ps1 "
+                "-Profile ei -Library mainlib): an EI profile searching Tandem libraries "
+                "returns 'No Hits found' for every spectrum, including references",
+            )
+            return
+        if declared_family in {"hr", "lr", "apci"}:
+            report.add(
+                "libraries-family", CheckStatus.FAIL,
+                f"the profile is EI but declares libraryFamily='{declared_family}' "
+                "(a Tandem family)",
+                "an EI profile is family mainlib: auto looks for an EI profile declaring "
+                "mainlib, so this one would never be selected and the declaration is a lie",
+            )
+            return
+        report.add(
+            "libraries-family", CheckStatus.OK,
+            f"the profile is EI and lists {names}; none of them is a Tandem library",
+        )
+        return
+
+    wrong = [name for name, family in classified.items() if family == "ei"]
+    if wrong:
+        report.add(
+            "libraries-family", CheckStatus.FAIL,
+            f"the profile is Tandem but [Libraries] lists EI libraries: {', '.join(wrong)}",
+            "rebuild the profile around a Tandem library (README: prepare-runtime.ps1 "
+            "-Profile msms -Library hr_msms_nist.001): a Tandem profile searching EI libraries "
+            "returns 'No Hits found' for every spectrum, including references",
+        )
+        return
+
+    if declared_family in {"hr", "lr", "apci"}:
+        conflicting = [
+            f"{name} ({family})" for name, family in classified.items()
+            if family is not None and family not in {"tandem", declared_family}
+        ]
+        if conflicting:
+            report.add(
+                "libraries-family", CheckStatus.FAIL,
+                f"the profile declares libraryFamily='{declared_family}' but [Libraries] lists "
+                f"{', '.join(conflicting)}",
+                "declare the family of the library the profile actually lists, or rebuild the "
+                f"profile around a '{declared_family}' library — auto selects profiles by this "
+                "field, so a mismatch sends every file to the wrong library",
+            )
+            return
+        if known - {"tandem"}:
+            report.add(
+                "libraries-family", CheckStatus.OK,
+                f"the profile declares libraryFamily='{declared_family}' and lists {names}",
+            )
+        else:
+            report.add(
+                "libraries-family", CheckStatus.WARN,
+                f"the profile declares libraryFamily='{declared_family}', but {names} cannot be "
+                "classified from the name, so that declaration is unverified",
+                "confirm from NIST which library family the profile searches: auto selects this "
+                "profile by libraryFamily, and nothing here can check it",
+            )
+        return
+
+    if declared_family is not None:
+        # 'mainlib' on a Tandem profile is a contradiction (EI is the other side); any other
+        # value is a deployment-specific one that auto never emits.
+        if declared_family == "mainlib":
+            report.add(
+                "libraries-family", CheckStatus.FAIL,
+                f"the profile is Tandem but declares libraryFamily='mainlib' (an EI family)",
+                "declare hr/lr/apci for a Tandem profile, or rebuild it around an EI library "
+                "and spectrumType=ei",
+            )
+            return
+        report.add(
+            "libraries-family", CheckStatus.WARN,
+            f"the profile declares libraryFamily='{declared_family}', which auto never emits; "
+            f"it lists {names}",
+            "auto cannot select this profile by family; it stays reachable by name only",
+        )
+        return
+
+    if known:
+        report.add(
+            "libraries-family", CheckStatus.OK,
+            f"the profile lists {names}; no libraryFamily is declared, so auto can use it only "
+            "when it is the only profile of its spectrum type",
+        )
+    else:
+        report.add(
+            "libraries-family", CheckStatus.WARN,
+            f"the profile lists {names}, whose library family cannot be told from the name, and "
+            "no libraryFamily is declared",
+            "declare libraryFamily (mainlib/hr/lr/apci) so auto can match it, or keep it as the "
+            "only profile of its spectrum type",
+        )
 
 
 def _other_type(spectrum_type: str) -> str:
@@ -580,12 +759,19 @@ def check_environment(
     work_dir_probe_error: str | None = None,
     profile_name: str | None = None,
     runtime_dir: str | None = None,
+    library_family: str | None = None,
+    self_search_in_progress: bool = False,
 ) -> PreflightReport:
     """Run every check and return the report.
 
     ``work_dir_writable``/``work_dir_probe_error`` carry the Node layer's own write
     probe, which is authoritative; without them the writability check degrades to a
     warning rather than a false failure.
+
+    ``library_family`` is the profile's declared family (``mainlib``/``hr``/``lr``/``apci``
+    or a user value). It is what ``profile="auto"`` matches on, so the preflight compares it
+    with the libraries the INI actually lists; when omitted, the family checkbox is skipped
+    and only the profile-type-vs-library-side half runs.
     """
 
     if spectrum_type not in PROFILE_SIGNATURES:
@@ -600,13 +786,25 @@ def check_environment(
     check_workdir_location(work_dir, program_path, report)
     check_profile(
         ini_path, spectrum_type, requested_hits, report,
-        profile_name=profile_name, runtime_dir=runtime_dir,
+        profile_name=profile_name, runtime_dir=runtime_dir, library_family=library_family,
     )
     check_profile_source(ini_path, work_dir, report)
     check_libraries(library_dirs, report)
 
     processes, probe_error = running_nist_processes()
-    if processes:
+    if processes and self_search_in_progress:
+        # The instance the probe sees is the one this plugin launched for the search that is
+        # running right now. `nist_check` does not take the search slot, so calling it during
+        # a search is legal; telling the caller to "close NIST MS Search" would send them
+        # after a process that is doing exactly what it should.
+        report.add(
+            "concurrency", CheckStatus.WARN,
+            f"{', '.join(processes)} is running, and this plugin has a search in flight — that "
+            "instance is almost certainly its own",
+            "this check cannot tell the plugin's own instance from a foreign one; re-run "
+            "nist_check after the search finishes to get a clean answer",
+        )
+    elif processes:
         report.add(
             "concurrency", CheckStatus.FAIL,
             f"{', '.join(processes)} is already running",

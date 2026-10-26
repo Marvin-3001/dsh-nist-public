@@ -157,6 +157,53 @@ class CheckTests(unittest.TestCase):
         self.assertIn(str(stray), check.detail)
         self.assertIn(str(self.h.ini), check.detail)
 
+    def test_a_different_ini_in_the_same_directory_is_a_hard_failure(self):
+        # A runtime copy also carries NIST's own saved profiles (settings_EI.INI /
+        # settings_MSMS.INI / settings_PEP.INI). An INI *next to* nistms.ini is not the file
+        # the automation opens, so accepting it reports a profile the search never uses.
+        decoy = self.h.program / "settings_EI.INI"
+        decoy.write_text(self.h.ini.read_text(encoding="latin-1"), encoding="latin-1")
+        report = self.h.run(ini_path=decoy)
+        self.assertFalse(report.ok)
+        check = next(c for c in report.failures if c.name == "profile-source")
+        self.assertIn(str(decoy), check.detail)
+        self.assertIn(str(self.h.ini), check.detail)
+        self.assertNotIn("runtime copy's own", check.detail)
+
+    def test_the_runtime_ini_is_recognised_under_the_filesystem_case(self):
+        if sys.platform != "win32":
+            self.skipTest("case-insensitive path comparison is a Windows property")
+        report = self.h.run(ini_path=self.h.program / "NISTMS.INI")
+        check = next(c for c in report.checks if c.name == "profile-source")
+        self.assertEqual(check.status, preflight.CheckStatus.OK, report.summary())
+
+    def test_our_own_running_search_is_not_reported_as_a_foreign_instance(self):
+        # `nist_check` does not take the search slot, so it can run during a search; the
+        # instance the process probe then sees is this plugin's own, and telling the caller
+        # to "close NIST MS Search" would send them after the wrong thing.
+        original = preflight.running_nist_processes
+        preflight.running_nist_processes = lambda: (["nistms.exe"], None)
+        try:
+            report = self.h.run(self_search_in_progress=True)
+        finally:
+            preflight.running_nist_processes = original
+        check = next(c for c in report.checks if c.name == "concurrency")
+        self.assertEqual(check.status, preflight.CheckStatus.WARN)
+        self.assertIn("in flight", check.detail)
+        self.assertNotIn("close NIST MS Search", check.fix)
+
+    def test_a_foreign_instance_is_still_a_failure(self):
+        # The warning above must not weaken the real case: an instance this plugin did not
+        # start absorbs the launch and the search silently never runs.
+        original = preflight.running_nist_processes
+        preflight.running_nist_processes = lambda: (["nistms.exe"], None)
+        try:
+            report = self.h.run()
+        finally:
+            preflight.running_nist_processes = original
+        check = next(c for c in report.checks if c.name == "concurrency")
+        self.assertEqual(check.status, preflight.CheckStatus.FAIL)
+
     def test_a_correct_layout_passes_the_location_checks(self):
         report = self.h.run()
         passed = {check.name: check for check in report.checks if check.status == "ok"}
@@ -420,6 +467,94 @@ class LibraryFactTests(unittest.TestCase):
         self.assertFalse(report.ok)
         self.assertEqual(report.profile["LibrariesListedInProfile"], ["tandemlib"])
         self.assertEqual(report.profile["LibraryDirsVerifiedByPreflight"], [str(self.h.library)])
+
+    # ---- the family check: the listed library must belong to the profile's own side ----
+
+    def test_an_ei_profile_listing_a_tandem_library_is_a_hard_failure(self):
+        # The 10-22 accident: an EI profile whose [Libraries] points at a Tandem library
+        # returns "No Hits found" for every spectrum, including reference compounds.
+        self.h.write_profile(ei=True, automatic=1, hits=10, libraries=["hr_msms_nist.001"])
+        report = self.h.run()
+        self.assertFalse(report.ok)
+        check = next(c for c in report.failures if c.name == "libraries-family")
+        self.assertIn("hr_msms_nist.001", check.detail)
+        self.assertIn("EI", check.detail)
+
+    def test_a_tandem_profile_listing_ei_libraries_is_a_hard_failure(self):
+        # This half needs no libraryFamily: the profile type alone contradicts the library.
+        self.h.write_profile(ei=False, automatic=1, hits=10, libraries=["mainlib"])
+        report = self.h.run(spectrum_type="msms")
+        self.assertFalse(report.ok)
+        check = next(c for c in report.failures if c.name == "libraries-family")
+        self.assertIn("mainlib", check.detail)
+        self.assertIn("Tandem", check.detail)
+
+    def test_a_declared_family_must_match_the_library_the_profile_lists(self):
+        # `auto` picks a profile by this field, so a mismatch sends every file to the
+        # wrong library while every other check passes.
+        self.h.write_profile(ei=False, automatic=1, hits=10, libraries=["lr_msms_nist.001"])
+        report = self.h.run(spectrum_type="msms", library_family="hr")
+        self.assertFalse(report.ok)
+        check = next(c for c in report.failures if c.name == "libraries-family")
+        self.assertIn("lr_msms_nist.001", check.detail)
+        self.assertIn("lr", check.detail)
+
+    def test_a_matching_declared_family_passes_and_is_recorded(self):
+        self.h.write_profile(ei=False, automatic=1, hits=10, libraries=["hr_msms_nist.001"])
+        report = self.h.run(spectrum_type="msms", library_family="hr")
+        self.assertEqual(report.profile["LibraryFamily"], "hr")
+        check = next(c for c in report.checks if c.name == "libraries-family")
+        self.assertEqual(check.status, preflight.CheckStatus.OK, report.summary())
+
+    def test_a_user_library_leaves_the_declared_family_unverified(self):
+        # A user library name cannot be classified; guessing a family would be worse than
+        # saying that this build cannot verify it.
+        self.h.write_profile(ei=False, automatic=1, hits=10, libraries=["my_tandem_lib"])
+        report = self.h.run(spectrum_type="msms", library_family="hr")
+        check = next(c for c in report.checks if c.name == "libraries-family")
+        self.assertEqual(check.status, preflight.CheckStatus.WARN, report.summary())
+        self.assertIn("cannot be classified", check.detail)
+
+    def test_an_ei_profile_declaring_a_tandem_family_is_a_hard_failure(self):
+        # The declaration is what `auto` matches on, so an EI profile claiming `hr` would
+        # never be selected — and if it were reached by name, its label would be a lie.
+        self.h.write_profile(ei=True, automatic=1, hits=10, libraries=["mainlib"])
+        report = self.h.run(library_family="hr")
+        check = next(c for c in report.checks if c.name == "libraries-family")
+        self.assertEqual(check.status, preflight.CheckStatus.FAIL, report.summary())
+        self.assertIn("Tandem family", check.detail)
+
+    def test_a_tandem_profile_declaring_mainlib_is_a_hard_failure(self):
+        self.h.write_profile(ei=False, automatic=1, hits=10, libraries=["hr_msms_nist.001"])
+        report = self.h.run(spectrum_type="msms", library_family="mainlib")
+        check = next(c for c in report.checks if c.name == "libraries-family")
+        self.assertEqual(check.status, preflight.CheckStatus.FAIL, report.summary())
+        self.assertIn("EI family", check.detail)
+
+    def test_a_declared_family_auto_never_emits_warns(self):
+        # A deployment-specific value stays reachable by name, but auto can never select it;
+        # saying so beats silently accepting a declaration nothing uses.
+        self.h.write_profile(ei=False, automatic=1, hits=10, libraries=["hr_msms_nist.001"])
+        report = self.h.run(spectrum_type="msms", library_family="replib2")
+        check = next(c for c in report.checks if c.name == "libraries-family")
+        self.assertEqual(check.status, preflight.CheckStatus.WARN, report.summary())
+        self.assertIn("never emits", check.detail)
+
+    def test_a_library_family_is_classified_only_from_names_this_build_knows(self):
+        cases = {
+            "mainlib": "ei",
+            "replib": "ei",
+            "nist_ri": "ei",
+            "hr_msms_nist.001": "hr",
+            "lr_msms_nist.001": "lr",
+            "apci_msms_nist.001": "apci",
+            "hr_msms_nist#2": "hr",
+            "acme_msms.001": "tandem",
+            "my_library": None,
+        }
+        for name, expected in cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(preflight.library_family_of(name), expected)
 
 
 class ProfileFactTests(unittest.TestCase):
