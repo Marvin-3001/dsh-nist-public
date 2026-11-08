@@ -227,6 +227,7 @@ nist_hits    resultPath=C:/out/dsh-nist/logs/r20260101-120000-000-01.SRCRESLT.tx
 | `profile` | 配置里的档位名，或 `auto`。**`auto` 按数据自动选**，选不出来时抛出证据与建议，不回落（见下） |
 | `spectrumType` | `ei` 或 `msms`，是“该谱型唯一档位”的简写；同谱型有多个档位时会被 `PROFILE_AMBIGUOUS` 拒绝，要求用 `profile=`。不能与 `profile="auto"` 同时给 |
 | `dryRun` | `true` 时只做选谱、选档、预检，**不启动 NIST**；返回推断、档位、检查项与查询路径。用于先看 `auto` 会选什么 |
+| `allowSparse` | 只提交 **1–4 个峰**的谱时用。1 峰等于没有碎片谱形（MRM/SRM 与 SIM 就是这样：每张扫描只有一个产物离子），2–4 峰低于匹配因子能用的信息量，两种都以 `SPECTRUM_TOO_SPARSE` 拒绝；传 `true` 才提交，并在 warnings 里点名"是因为你放行才提交的" |
 | `retentionTimeMin` | 保留时间（分钟）；mzML 必需，峰表 CSV 忽略 |
 | `mode` | `nearest`（默认，最近一张谱）、`apex`（窗口内最强的一张）、`window`（窗口内所有谱合并）；峰表 CSV 只支持 `nearest`。**窗口跨越多个 MS 级数时会被拒绝**（见下） |
 | `windowMin` | `apex` / `window` 的窗口半宽，默认 0.05 分钟 |
@@ -275,6 +276,14 @@ MS 级别与母离子、以及文件里 MS1/MS2 的条数，按固定规则判�
 - **MS/MS 必须落在 MS2 及以上**：`msms` 检索若选中一张 MS1 谱，会以 `MS_LEVEL_NOT_MS2` 拒绝，并告诉你
   传 `msLevel=2`。MS1 谱没有碎片，拿去查 Tandem 库会稳稳地返回到似是而非的命中，所以这里不"自动挑一张
   MS2"也不提交——由你决定要看哪个级数。峰表 CSV 不含级数信息，这种情况下只给警告（**无法验证 ≠ 通过**）。
+- **峰数太少的谱不送去查库**：判据是**最终提交的那张峰表**的峰数（`minRelativePercent` 与
+  `peakBudgetBytes` 都裁完之后），不是文件里原始的峰数——否则会拿 NIST 根本看不到的峰来下结论。
+  1 个峰以 `SPECTRUM_TOO_SPARSE` 拒绝（等于没有碎片谱形：MRM/SRM 与 SIM 的每张扫描只有一个产物离子，
+  该用 transition 定量，而不是查库）；2–4 个峰同样拒绝（低于匹配因子能用的信息量），但允许用
+  `allowSparse=true` 显式放行——合法的稀疏 EI 谱存在，所以这里不用一个拍脑袋的"<5 一律拒绝"。
+  拒绝发生在**写查询之前**：被拒的一次不会留下 MSP 或快照，也不会有 NIST 实例被启动。
+  `dryRun=true` 时改成警告（"真检索会被拒"），否则预览就看不到 `auto` 的判定了。预览**不启动 NIST**、
+  不产生命中表与报告，但会写下那份查询 MSP（与真检索相同）；快照由检索收尾时写，所以磁盘上不会留下快照。
 - **`window` 不跨 MS 级数**：窗口里同时含 MS1 与 MS2 时以 `MIXED_MS_LEVEL_WINDOW` 拒绝，错误里点名实际
   出现过的级数。把前体离子谱和产物离子谱相加会造出一张**从未被采集过**的谱。
 - 报告第 1 节同时给出 `msLevel`（选中的级数）与 `msLevels`（参与合并的全部级数）；峰表 CSV 两者都显示 `—`。

@@ -702,6 +702,67 @@ test('a missing profile library is a distinct LIBRARY_MISSING failure', async ()
   }
 })
 
+test('the search schema exposes allowSparse and names the refusal it overrides', () => {
+  const runtime = makeRuntime()
+  try {
+    const bridge = stubSearchBridge(runtime).bridge
+    const tools = buildTools(bridge, makeConfig(runtime), undefined, { spawn: () => ({}) })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    // A peak-count threshold cannot be expressed in the schema DSL, but the parameter that
+    // overrides the refusal must be advertised, or the caller can never discover it.
+    // `defineTool` compiles the declared parameters into a JSON Schema.
+    const declared = search.parameters.properties.allowSparse
+    assert.equal(declared.type, 'boolean')
+    assert.match(declared.description, /SPECTRUM_TOO_SPARSE/)
+    assert.match(declared.description, /1-4 peaks/)
+    assert.match(search.description, /SPECTRUM_TOO_SPARSE/)
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('a dry run forwards preview and allowSparse to the worker', async () => {
+  const runtime = makeRuntime()
+  try {
+    const stub = stubSearchBridge(runtime)
+    const tools = buildTools(stub.bridge, makeConfig(runtime), undefined, { spawn: () => ({ pid: 1 }) })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    await search.execute({ source: 'x.csv', dryRun: true, allowSparse: true }, { signal: undefined })
+
+    const prepared = stub.calls.find((call) => call[0] === 'prepareQuery')
+    // A preview must tell the worker it is one: otherwise a 1-peak spectrum would be refused and
+    // the dry run could never show what auto would have chosen. And the escape that was passed
+    // has to reach the worker, which is what records it in the snapshot.
+    assert.equal(prepared[1].preview, true)
+    assert.equal(prepared[1].allowSparse, true)
+  } finally {
+    runtime.cleanup()
+  }
+})
+
+test('a real search sends preview:false and does not invent allowSparse', async () => {
+  const runtime = makeRuntime()
+  try {
+    const stub = stubSearchBridge(runtime, {
+      preflight: {
+        ok: false,
+        checks: [{ name: 'auto-search', status: 'fail', detail: 'Automatic Search Off', fix: 'turn it on' }],
+        profile: {},
+      },
+    })
+    const tools = buildTools(stub.bridge, makeConfig(runtime), undefined, { spawn: () => ({ pid: 1 }) })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    // The failing preflight stops the run after prepareQuery, which is all this case needs.
+    await assert.rejects(() => search.execute({ source: 'x.csv' }, { signal: undefined }))
+
+    const prepared = stub.calls.find((call) => call[0] === 'prepareQuery')
+    assert.equal(prepared[1].preview, false, 'only a dry run may claim to be a preview')
+    assert.equal(prepared[1].allowSparse, false, 'the escape is never assumed')
+  } finally {
+    runtime.cleanup()
+  }
+})
+
 test('a marker that cannot be cleared stops the search instead of reusing it', async () => {
   const runtime = makeRuntime()
   try {

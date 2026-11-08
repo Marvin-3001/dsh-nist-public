@@ -119,16 +119,19 @@ class SnapshotReproducibilityTests(unittest.TestCase):
     def test_every_selection_and_filter_parameter_is_recorded(self):
         # `nearest` keeps the case independent of whether a window happens to hold an MS2
         # scan: what is under test is that the parameters are *recorded*, not the mode.
+        # These filters leave 4 peaks, so the sparse guard is escaped explicitly — and that
+        # choice is itself a parameter that has to be recorded.
         prepared = self._prepare(
             mode="nearest", windowMin=0.03, merge="mean", mergeTolerance=0.02,
             mzMin=60.0, mzMax=200.0, minIntensity=100.0, minRelativePercent=2.5,
-            peakBudgetBytes=20000, name="explicit-name",
+            peakBudgetBytes=20000, name="explicit-name", allowSparse=True,
         )
         snapshot = prepared["snapshot"]
         expected = {
             "mode": "nearest", "windowMin": 0.03, "merge": "mean", "mergeTolerance": 0.02,
             "mzMin": 60.0, "mzMax": 200.0, "minIntensity": 100.0, "minRelativePercent": 2.5,
             "peakBudgetBytes": 20000, "name": "explicit-name", "msLevel": 2,
+            "allowSparse": True,
         }
         for key, value in expected.items():
             with self.subTest(key=key):
@@ -285,7 +288,15 @@ class RunArtifactUniquenessTests(unittest.TestCase):
         self.scratch = self.root / "out"
 
     def _prepare(self, **overrides):
-        args = {"source": str(self.csv), "spectrumType": "ei", "scratchDir": str(self.scratch)}
+        # The fixture is a 3-peak spectrum, which the sparse guard refuses on its own (one peak
+        # carries no fragmentation pattern; 2-4 are below what a match factor can use). What is
+        # under test here is artifact naming, not searchability, so the escape is passed.
+        args = {
+            "source": str(self.csv),
+            "spectrumType": "ei",
+            "scratchDir": str(self.scratch),
+            "allowSparse": True,
+        }
         args.update(overrides)
         return ops.op_prepare_query(args)
 

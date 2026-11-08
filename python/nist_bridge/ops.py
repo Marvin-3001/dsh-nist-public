@@ -188,6 +188,50 @@ def op_preflight(args: dict[str, Any]) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 
+#: One peak carries no fragmentation pattern at all. A selected-reaction-monitoring (or SIM)
+#: acquisition records exactly one product ion per scan, so a library search on such a scan can
+#: only return a confident-looking "no hits" — the guard below turns that into a refusal.
+SINGLE_PEAK_LIMIT = 1
+
+#: 2-4 peaks are weak, not meaningless: a legitimately sparse EI spectrum exists, so this band
+#: asks for an explicit ``allowSparse=true`` rather than being refused outright. The boundary is
+#: "does a match factor have anything to work with", not a tuning knob.
+SPARSE_PEAK_LIMIT = 4
+
+
+def sparse_spectrum_reason(peak_count: int) -> str | None:
+    """``'single'`` / ``'sparse'`` when the query is too thin for a library match, else None.
+
+    ``peak_count`` is the count of the spectrum that would **actually be submitted** — after
+    ``minRelativePercent`` and after the peak budget dropped the weakest peaks — because a
+    threshold applied to the raw peak list would complain about peaks NIST never sees.
+    """
+
+    if peak_count <= SINGLE_PEAK_LIMIT:
+        return "single"
+    if peak_count <= SPARSE_PEAK_LIMIT:
+        return "sparse"
+    return None
+
+
+def _sparse_message(reason: str, peak_count: int) -> str:
+    """The refusal an operator can act on: what is wrong, why it cannot be searched, how out."""
+
+    if reason == "single":
+        return (
+            "the selected spectrum holds a single peak, so there is no fragmentation pattern to "
+            "match against a library: a library search needs several fragment ions. Measuring one "
+            "product ion is what selected-reaction monitoring does, and that is quantified by its "
+            "transition rather than looked up in a library. Pass allowSparse=true to submit it "
+            "anyway, or select a scan that holds a full product-ion spectrum."
+        )
+    counted = f"{peak_count} peaks"
+    return (
+        f"the selected spectrum holds only {counted} after filtering and the peak budget, which is "
+        "too sparse for a library match to mean anything. Pass allowSparse=true to submit it anyway."
+    )
+
+
 def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
     """Select the spectrum, write the MSP query, and describe the run."""
 
@@ -230,6 +274,14 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
     merge = args.get("merge", "sum")
     merge_tolerance = float(args.get("mergeTolerance", 0.01))
     peak_budget_bytes = int(args.get("peakBudgetBytes", msp_module.DEFAULT_PEAK_BUDGET_BYTES))
+
+    # Two explicit escapes, both defaulting to "no":
+    # * `allowSparse` is the caller saying "submit this thin spectrum anyway";
+    # * `preview` is a dry run asking to see the decision it would refuse on. It must not
+    #   pretend the spectrum is searchable — the warning that comes with it says it would be
+    #   refused, and nothing is submitted either way.
+    allow_sparse = args.get("allowSparse") is True
+    preview = args.get("preview") is True
 
     try:
         selected = spectrum_module.select_spectrum(
@@ -345,6 +397,27 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
             f"{peak_budget_bytes}-byte spectrum budget"
         )
 
+    # A spectrum this thin cannot be matched against a library. Refuse **before** the query is
+    # written: a refused run then leaves no MSP or snapshot that could be mistaken for one that
+    # ran, and no NIST instance is ever started for it.
+    peak_count = int(facts["peakCount"])
+    sparse = sparse_spectrum_reason(peak_count)
+    if sparse is not None:
+        counted = f"{peak_count} peak" if peak_count == 1 else f"{peak_count} peaks"
+        if allow_sparse:
+            warnings.append(
+                f"this spectrum holds only {counted}; it is submitted because allowSparse=true "
+                "was passed"
+            )
+        elif preview:
+            warnings.append(
+                f"this spectrum holds only {counted}, so a real search would be refused with "
+                "SPECTRUM_TOO_SPARSE; pass allowSparse=true to submit it (dry run: nothing was "
+                "submitted)"
+            )
+        else:
+            raise OpError("SPECTRUM_TOO_SPARSE", _sparse_message(sparse, peak_count))
+
     try:
         with report_module.open_new(layout["queries"], "ascii") as handle:
             handle.write(record)
@@ -382,6 +455,9 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
         "name": name,
         "peakBudgetBytes": peak_budget_bytes,
         "peakCount": facts["peakCount"],
+        # The escape is recorded even when it made no difference: "why was this thin spectrum
+        # submitted" must be answerable from the snapshot alone.
+        "allowSparse": allow_sparse,
         "peaksDroppedForBudget": facts["peaksDroppedForBudget"],
         "mzDecimals": facts["mzDecimals"],
         "recordBytes": facts["recordBytes"],
@@ -391,6 +467,15 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
         # `{}` that is only sometimes overwritten is a silent-empty snapshot waiting to
         # happen, not a default.
     }
+    if sparse is not None:
+        snapshot["sparseSpectrum"] = {
+            "reason": sparse,
+            "peakCount": peak_count,
+            "submitted": allow_sparse,
+        }
+    if preview:
+        # A dry run writes a query, so the snapshot must say it was only a preview.
+        snapshot["preview"] = True
     if inference is not None:
         snapshot["inference"] = inference.as_dict()
 
