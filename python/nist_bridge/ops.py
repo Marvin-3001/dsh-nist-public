@@ -302,20 +302,24 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
 
     warnings = list(selected.warnings)
 
+    # The acquisition metadata is read for **every** search, not only for `auto`: it costs
+    # one header parse, and a report that omits the instrument makes the run harder to
+    # interpret afterwards. The decision below still only happens for `auto`.
+    acquisition = (
+        acquisition_module.read_acquisition(source)
+        if source_kind == "mzml"
+        else acquisition_module.Acquisition(
+            error="a single-spectrum peak CSV records no acquisition metadata",
+            not_applicable=True,
+        )
+    )
+
     # Auto selection: decide the spectrum type from the file's own acquisition metadata.
     # The decision is made here because the selected scan is what it needs; a refusal
     # happens before the query is written. `precursorMz` may fill a missing MS2
     # precursor, but it never turns an MS1 scan into an MS2 one.
     inference = None
     if requested_type == "auto":
-        acquisition = (
-            acquisition_module.read_acquisition(source)
-            if source_kind == "mzml"
-            else acquisition_module.Acquisition(
-                error="a single-spectrum peak CSV records no acquisition metadata",
-                not_applicable=True,
-            )
-        )
         supplied_precursor = float(precursor_from_args) if precursor_from_args is not None else None
         scan_facts = inference_module.ScanFacts(
             ms_level=selected.ms_level,
@@ -476,6 +480,10 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
     if preview:
         # A dry run writes a query, so the snapshot must say it was only a preview.
         snapshot["preview"] = True
+    # The acquisition facts travel with both the query and the snapshot: the report reads
+    # them from the query, and a snapshot that omitted them could not explain why the
+    # evidence said what it said.
+    snapshot["acquisition"] = acquisition.as_dict()
     if inference is not None:
         snapshot["inference"] = inference.as_dict()
 
@@ -502,6 +510,7 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
             "peakCount": facts["peakCount"],
             "basePeakMz": selected.base_peak_mz,
             "basePeakIntensity": selected.base_peak_intensity,
+            "acquisition": acquisition.as_dict(),
         },
         "topPeaks": [[mz, intensity] for mz, intensity in selected.top_peaks(QUOTED_PEAKS)],
         "warnings": warnings,

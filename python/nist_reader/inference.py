@@ -122,6 +122,16 @@ def _evidence(acquisition: Acquisition, scan: ScanFacts, file_ms1: int, file_ms2
         lines.append(
             "analyzer: " + (", ".join(acquisition.analyzers) if acquisition.analyzers else "not recorded")
         )
+        # The model never decides a rule, but it is the fact a reader uses to sanity-check
+        # the ionization line ("an Orbitrap with electron ionization?"). It was read and
+        # then withheld from the evidence before; now it is quoted, with the reason when
+        # it could not be determined.
+        if acquisition.instrument_models:
+            lines.append("model: " + ", ".join(acquisition.instrument_models))
+        elif acquisition.model_note:
+            lines.append("model: " + acquisition.model_note)
+        else:
+            lines.append("model: not recorded")
     level = f"MS{scan.ms_level}" if scan.ms_level is not None else "MS?"
     selected = f"selected: {level}"
     if scan.retention_time_min is not None:

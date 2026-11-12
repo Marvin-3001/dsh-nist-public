@@ -1140,7 +1140,11 @@ function stubSearchBridge(runtime, options = {}) {
         resultCopyPath: join(runtime.root, 'result.txt'),
         snapshot: { runId: 'r-auto', spectrumType: args.spectrumType },
         inference: options.inference ?? null,
-        query: { source: args.source, spectrumType: args.spectrumType },
+        query: {
+          source: args.source,
+          spectrumType: args.spectrumType,
+          ...(options.acquisition === undefined ? {} : { acquisition: options.acquisition }),
+        },
         topPeaks: [],
         warnings: [],
       }
@@ -1225,6 +1229,36 @@ test("an explicit profile runs against that profile's runtime and spectrum type"
     assert.equal(stub.calls[1][1].programPath, msms.programPath)
     assert.equal(stub.calls[1][1].profileName, 'msms-hr')
     assert.equal(stub.spawned(), false, 'dryRun must not launch NIST')
+  } finally {
+    ei.cleanup()
+    msms.cleanup()
+  }
+})
+
+test('a dry run exposes the acquisition facts the worker read', async () => {
+  const ei = makeRuntime()
+  const msms = makeRuntime()
+  try {
+    const acquisition = {
+      ionization: ['electron ionization'],
+      analyzers: ['quadrupole'],
+      instrumentModels: ['SingleQuadrupole'],
+      sourceFiles: [{ id: 'SF1', name: 'MSScan.bin' }],
+      defaultSourceFile: 'MSScan.bin',
+    }
+    const stub = stubSearchBridge(ei, { acquisition })
+    const tools = buildTools(stub.bridge, makeProfilesConfig(ei, msms), undefined, {
+      spawn: () => ({ pid: 1 }),
+    })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    const value = await search.execute(
+      { source: 'x.mzML', profile: 'ei-mainlib', dryRun: true },
+      { signal: undefined },
+    )
+
+    // The header is read for every spectrum type; the dry run must show it, otherwise
+    // "what did it read from the file" is only answerable after a real search.
+    assert.deepEqual(value.query.acquisition, acquisition)
   } finally {
     ei.cleanup()
     msms.cleanup()

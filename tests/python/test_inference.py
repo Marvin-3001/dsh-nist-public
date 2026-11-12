@@ -29,6 +29,38 @@ def esi_acq(*analyzers: str) -> Acquisition:
     return Acquisition(ionization=("electrospray ionization",), analyzers=tuple(analyzers))
 
 
+class EvidenceTests(unittest.TestCase):
+    """What the evidence quotes: the facts a reader needs to check the decision."""
+
+    def test_the_model_is_quoted_when_the_file_records_it(self):
+        acquisition = Acquisition(
+            ionization=("electron ionization",),
+            analyzers=("quadrupole",),
+            instrument_models=("SingleQuadrupole",),
+        )
+        result = infer(acquisition, ScanFacts(ms_level=1), file_ms1=100)
+
+        self.assertIn("model: SingleQuadrupole", result.evidence)
+
+    def test_a_missing_model_says_not_recorded(self):
+        result = infer(ei_acq(), ScanFacts(ms_level=1), file_ms1=100)
+
+        self.assertIn("model: not recorded", result.evidence)
+
+    def test_an_unavailable_ontology_is_distinguished_from_not_recorded(self):
+        acquisition = Acquisition(
+            ionization=("electrospray ionization",),
+            analyzers=("orbitrap",),
+            model_note="not determined: no usable psi-ms ontology in the local cache",
+        )
+        result = infer(acquisition, ScanFacts(ms_level=2, precursor_mz=300.0), file_ms2=1)
+
+        self.assertTrue(
+            any(line.startswith("model: not determined") for line in result.evidence)
+        )
+        self.assertNotIn("model: not recorded", result.evidence)
+
+
 class DecideTests(unittest.TestCase):
     def test_ei_ms1_is_ei_mainlib(self):
         result = infer(ei_acq(), ScanFacts(ms_level=1, retention_time_min=15.9459), file_ms1=5767)

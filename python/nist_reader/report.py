@@ -103,6 +103,47 @@ LIBRARY_FACTS_NOTE = (
 )
 
 
+def _acquisition_rows(acquisition: Mapping[str, Any]) -> list[tuple[str, Any]]:
+    """The acquisition facts as report rows.
+
+    ``sourceFiles`` is summarised as a count plus the first three names: an Agilent
+    ``.d`` converted to mzML lists every file under ``AcqData/`` (8 and 22 in the two
+    local cases), and printing them all would bury the rest of section 1. The full list
+    stays in the snapshot.
+    """
+
+    if acquisition.get("notApplicable"):
+        reason = acquisition.get("error") or "no acquisition metadata"
+        return [("acquisition", f"not applicable — {reason}")]
+    if acquisition.get("error"):
+        return [("acquisition", f"unreadable — {acquisition['error']}")]
+
+    rows: list[tuple[str, Any]] = []
+    models = acquisition.get("instrumentModels") or []
+    rows.append(("acquisition.instrumentModel", ", ".join(models) if models else None))
+    ionization = acquisition.get("ionization") or []
+    rows.append(("acquisition.ionization", ", ".join(ionization) if ionization else None))
+    analyzers = acquisition.get("analyzers") or []
+    rows.append(("acquisition.analyzers", ", ".join(analyzers) if analyzers else None))
+
+    names = [
+        str(item.get("name"))
+        for item in acquisition.get("sourceFiles") or []
+        if isinstance(item, Mapping) and item.get("name")
+    ]
+    if names:
+        shown = ", ".join(names[:3])
+        suffix = "" if len(names) <= 3 else " …"
+        rows.append(("acquisition.sourceFiles", f"{len(names)} 个：{shown}{suffix}"))
+    default_source = acquisition.get("defaultSourceFile")
+    if default_source:
+        rows.append(("acquisition.defaultSourceFile", default_source))
+    note = acquisition.get("modelNote")
+    if note:
+        rows.append(("acquisition.modelNote", note))
+    return rows
+
+
 def render_report(
     *,
     run_id: str,
@@ -140,6 +181,10 @@ def render_report(
                 "basePeakMz", "basePeakIntensity"):
         if key in query:
             lines.append(f"| {key} | {_format_value(query[key])} |")
+    acquisition = query.get("acquisition")
+    if isinstance(acquisition, Mapping) and acquisition:
+        for label, value in _acquisition_rows(acquisition):
+            lines.append(f"| {label} | {_format_value(value)} |")
     lines.append("")
 
     peaks = list(peak_list)[:QUOTED_PEAKS]

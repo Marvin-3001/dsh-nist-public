@@ -17,6 +17,7 @@ import datetime as _datetime
 import pathlib
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -24,6 +25,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "python"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from nist_bridge import ops  # noqa: E402
+from nist_reader.acquisition import Acquisition  # noqa: E402
 
 #: The real-data pair is discovered by ``test_spectrum``, so the fixture search lives in
 #: exactly one place. A missing fixture is a skip that says so, never a pass.
@@ -234,6 +236,107 @@ class FinalizeEvidenceTests(unittest.TestCase):
                 "paths": {"result": str(raw)},
             })
             self.assertEqual(result["query"], {"source": "sample.mzML"})
+
+
+class AcquisitionRecordingTests(unittest.TestCase):
+    """The header facts are recorded for **every** spectrum type, not only for auto."""
+
+    @staticmethod
+    def _selected() -> types.SimpleNamespace:
+        return types.SimpleNamespace(
+            mz=[94.0, 108.0, 120.0, 130.0, 150.0],
+            intensity=[10.0, 90.0, 20.0, 15.0, 12.0],
+            ms_level=2,
+            ms_levels=[2],
+            precursor_mz=136.0,
+            retention_time_min=1.0,
+            file_ms1_count=0,
+            file_ms2_count=3,
+            polarity="positive",
+            base_peak_mz=108.0,
+            base_peak_intensity=90.0,
+            warnings=[],
+            top_peaks=lambda count: [(108.0, 90.0)][:count],
+        )
+
+    def _prepare(self, *, source_kind: str = "mzml", **overrides):
+        acquisition = Acquisition(
+            ionization=("electrospray ionization",),
+            analyzers=("quadrupole", "orbitrap"),
+            instrument_models=("Model X",),
+            source_files=({"id": "SF1", "name": "sample.raw"},),
+            default_source_file="sample.raw",
+        )
+        with tempfile.TemporaryDirectory() as scratch:
+            name = "sample.mzML" if source_kind == "mzml" else "sample.csv"
+            source = pathlib.Path(scratch) / name
+            source.write_text("x", encoding="utf-8")
+            args = {
+                "source": str(source),
+                "spectrumType": "msms",
+                "retentionTimeMin": 1.0,
+                "precursorMz": 136.0,
+                "topN": 2,
+                "scratchDir": scratch,
+            }
+            args.update(overrides)
+            with mock.patch.object(
+                ops.spectrum_module, "detect_kind", return_value=source_kind
+            ), mock.patch.object(
+                ops.spectrum_module, "select_spectrum", return_value=self._selected()
+            ), mock.patch.object(
+                ops.acquisition_module, "read_acquisition", return_value=acquisition
+            ) as read_acquisition, mock.patch.object(
+                ops.msp_module,
+                "build_record",
+                return_value=(
+                    "Name: x\n",
+                    {
+                        "peakCount": 5,
+                        "peaksDroppedForBudget": 0,
+                        "mzDecimals": 5,
+                        "recordBytes": 40,
+                    },
+                ),
+            ):
+                prepared = ops.op_prepare_query(args)
+        return prepared, read_acquisition
+
+    def test_an_explicit_type_still_records_the_acquisition(self):
+        prepared, read_acquisition = self._prepare()
+
+        # The header was read even though no inference was needed.
+        read_acquisition.assert_called_once()
+        self.assertIsNone(prepared["inference"])
+        self.assertEqual(
+            prepared["query"]["acquisition"]["instrumentModels"], ["Model X"]
+        )
+        self.assertEqual(
+            prepared["query"]["acquisition"]["defaultSourceFile"], "sample.raw"
+        )
+        # Same facts in the snapshot: the report and the snapshot must not disagree.
+        self.assertEqual(
+            prepared["snapshot"]["acquisition"], prepared["query"]["acquisition"]
+        )
+
+    def test_a_peak_csv_records_that_the_input_cannot_carry_metadata(self):
+        prepared, read_acquisition = self._prepare(
+            source_kind="peaks-csv", precursorMz=136.0
+        )
+
+        read_acquisition.assert_not_called()
+        acquisition = prepared["query"]["acquisition"]
+        self.assertTrue(acquisition["notApplicable"])
+        self.assertIn("peak CSV", acquisition["error"])
+
+    def test_auto_still_uses_the_same_facts_for_its_decision(self):
+        prepared, _ = self._prepare(spectrumType="auto", msLevel=2)
+
+        self.assertEqual(prepared["inference"]["verdict"], "msms")
+        # The evidence now quotes the model it read.
+        self.assertTrue(
+            any(line.startswith("model: Model X") for line in prepared["inference"]["evidence"])
+        )
 
 
 class RunLayoutTests(unittest.TestCase):

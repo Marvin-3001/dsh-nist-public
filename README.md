@@ -19,7 +19,7 @@
 | 工具 | 作用 |
 |---|---|
 | `nist_check` | 只做环境预检，不检索：运行副本是否完整、档位（EI / Tandem）与请求是否一致、自动检索是否开启、命中上限、档位列出的库、**列出的库是否属于该档位的谱型与声明的库族**、已核对的库目录、库根与已安装库目录（列不出来时 `installedLibraries` 为 `null`，不是空数组）、是否已有 NIST 实例在跑（本插件自己的检索进行中时降为警告）；并列出所有已部署档位与 `auto` 能选什么 |
-| `nist_search` | 主流程：选谱 → 写 MSP 查询谱 → 驱动 NIST 检索 → 落盘 `hits.csv` + `report.md`。`profile="auto"` 可按数据自动选档位，`dryRun=true` 可只预览选择 |
+| `nist_search` | 主流程：选谱 → 读 mzML 头（采集元数据）→ 写 MSP 查询谱 → 驱动 NIST 检索 → 落盘 `hits.csv` + `report.md`。`profile="auto"` 可按数据自动选档位，`dryRun=true` 可只预览选择 |
 | `nist_hits` | 只重新解析一份已存在的 NIST 结果文件（不启动 NIST），用于补报告或复读历史结果 |
 
 ## 准备清单
@@ -243,6 +243,20 @@ nist_hits    resultPath=C:/out/dsh-nist/logs/r20260101-120000-000-01.SRCRESLT.tx
 `topN` / `peakBudgetBytes` 的下限在调用层校验（参数 schema 只有类型与枚举，表达不了数值边界）：
 `topN=0` 会以 `BAD_ARG` 拒绝，而不是生成一份“有命中但没有标题”的报告。
 
+### 采集元数据（`acquisition`）
+
+**每一次检索都会读 mzML 头**，不只是 `auto`：机型、电离方式、分析器、以及文件列出的**全部**
+源文件（`sourceFiles`）与 `<run>` 真正指向的那一个（`defaultSourceFile`）。这些事实进三处——
+返回值的 `query.acquisition`、报告的「提交的查询谱」表、以及快照的 `snapshot.acquisition`。
+报告里源文件写成「N 个：前三个…」，因为一份安捷伦 `.d` 转出来的 mzML 会把 `AcqData/` 下每个
+文件都列成源文件，把第一个当"源文件"会说成 `Contents.xml`。
+
+- **机型按 PSI-MS 本体归属识别**（Thermo 把机型写成 `cvParam name="Test Orbitrap"`），
+  也认字面名 `instrument model`（安捷伦/QTOF）。本体用本机 pymzML 的 obo 缓存，**不联网**；
+  缓存里没有可用版本时只按名称匹配，并在 `modelNote` 里说明，不会猜一个机型。
+- 峰表 CSV 的 `acquisition` 是 `notApplicable: true` 加原因：这种输入本身不携带采集元数据。
+- `dryRun=true` 也会返回 `query`，所以「它从文件里读到了什么」在真正检索之前就能看到。
+
 ### 自动选档位（`profile="auto"`）
 
 `auto` 只读 mzML 头里的 `instrumentConfiguration`（**电离方式**与**分析器**），加上选中扫描的
@@ -376,6 +390,9 @@ MS 级别与母离子、以及文件里 MS1/MS2 的条数，按固定规则判�
 - **`auto` 只做有证据的选择**：LC-MS1（只有 MS1 的 ESI/APCI）、EI-MS/MS、没写电离方式的 MS1、
   峰表 CSV 都会被拒绝并给出理由；要强行检索只能显式 `profile=<名字>`。判定依赖 mzML 头里的
   `instrumentConfiguration`，不写电离方式的文件会落到“证据不足”。
+- **机型的识别依赖本机 pymzML 的 obo 缓存**（判断 accession 是否属于机型子树）。缓存里没有可用
+  版本时不会联网下载，只按字面名 `instrument model` 匹配，结果里以 `modelNote` 说明——此时一个
+  用 cvParam 写机型的文件（Thermo）会读不到机型，但不影响判定。
 - **`libraryFamily` 是配置里的声明，不是从库文件读出来的**：预检只能按库目录名核对（`hr_msms*` /
   `lr_msms*` / `apci_msms*` / `mainlib` / `replib` / `nist_ri`）。用户自己的库名无法归类，此时只给
   一条“无法核对”的警告，不会替你猜一个族——`auto` 仍按配置里的声明选，所以那个声明要你自己保证。

@@ -1,4 +1,4 @@
-"""Header-reader tests: ionization, analyzer, model, and the failure distinctions."""
+"""Header-reader tests: ionization, analyzer, model, source files, and the failure distinctions."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "python"))
 
@@ -17,14 +18,19 @@ _PREFIX = (
 )
 
 
-def _document(instrument: str, source_name: str = "sample.raw") -> str:
+def _document(
+    instrument: str,
+    source_name: str = "sample.raw",
+    *,
+    run_attrs: str = 'id="r1" defaultSourceFileRef="SF1"',
+) -> str:
     return (
         _PREFIX
         + "<fileDescription><sourceFileList count=\"1\">"
         + f'<sourceFile id="SF1" name="{source_name}"/>'
         + "</sourceFileList></fileDescription>"
         + instrument
-        + '<run id="r1"/>'
+        + f"<run {run_attrs}/>"
         + "</mzML>\n"
     )
 
@@ -69,7 +75,83 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(result.ionization, ("electron ionization",))
         self.assertEqual(result.analyzers, ("quadrupole",))
         self.assertEqual(result.instrument_models, ("SingleQuadrupole",))
-        self.assertEqual(result.source_file, "sample.raw")
+        self.assertEqual([item["name"] for item in result.source_files], ["sample.raw"])
+        self.assertEqual(result.default_source_file, "sample.raw")
+
+    def test_the_model_is_recognised_by_ontology_membership(self):
+        # Thermo writes the model as a cvParam named after the instrument; its accession is a
+        # child of the model term. The ontology lookup itself is mocked here: this test is
+        # about which accession the reader treats as a model, not about pymzML's cache.
+        text = _document(_instrument(
+            _source(("MS:1000073", "electrospray ionization")),
+            _analyzer(("MS:1000081", "quadrupole")),
+        )).replace(
+            "<componentList",
+            '<cvParam accession="MS:1003095" name="Test Orbitrap" value=""/><componentList',
+            1,
+        )
+        with patch(
+            "nist_reader.acquisition._model_accessions", return_value={"MS:1003095"}
+        ):
+            result = self._read(text)
+
+        self.assertEqual(result.instrument_models, ("Test Orbitrap",))
+        self.assertIsNone(result.model_note)
+        # The model's name contains "Orbitrap", but it is not an <analyzer> component:
+        # it must not leak into the analyzer list.
+        self.assertEqual(result.analyzers, ("quadrupole",))
+
+    def test_without_a_cached_ontology_the_reader_says_so_instead_of_guessing(self):
+        text = _document(_instrument(
+            _source(("MS:1000073", "electrospray ionization")),
+            _analyzer(("MS:1000081", "quadrupole")),
+        ).replace(
+            "<componentList",
+            '<cvParam accession="MS:1003095" name="Test Orbitrap" value=""/>'
+            "<componentList",
+            1,
+        ))
+        with patch(
+            "nist_reader.acquisition._model_accessions", return_value=set()
+        ), patch(
+            "nist_reader.acquisition._resolved_obo_version", return_value=None
+        ):
+            result = self._read(text)
+
+        self.assertEqual(result.instrument_models, ())
+        self.assertIsNotNone(result.model_note)
+        self.assertIn("ontology", result.model_note)
+
+    def test_every_source_file_is_reported_and_the_run_picks_the_default(self):
+        # An Agilent .d converted to mzML lists every file under AcqData/; the first one is
+        # Contents.xml. Reporting the first as "the source" was a real wrong answer.
+        text = _PREFIX + (
+            '<fileDescription><sourceFileList count="3">'
+            '<sourceFile id="SF1" name="Contents.xml"/>'
+            '<sourceFile id="SF2" name="MSScan.bin"/>'
+            '<sourceFile id="SF3" name="MSTs.xml"/>'
+            "</sourceFileList></fileDescription>"
+            + _instrument(_source(("MS:1000389", "electron ionization")))
+            + '<run id="r1" defaultSourceFileRef="SF2"/>'
+            + "</mzML>\n"
+        )
+        result = self._read(text)
+
+        self.assertEqual(
+            [item["name"] for item in result.source_files],
+            ["Contents.xml", "MSScan.bin", "MSTs.xml"],
+        )
+        self.assertEqual(result.default_source_file, "MSScan.bin")
+
+    def test_the_serialised_shape_uses_source_files_not_a_single_file(self):
+        result = self._read(_document(_instrument(
+            _source(("MS:1000389", "electron ionization")),
+        )))
+        payload = result.as_dict()
+
+        self.assertNotIn("sourceFile", payload)
+        self.assertEqual(payload["sourceFiles"][0]["name"], "sample.raw")
+        self.assertEqual(payload["defaultSourceFile"], "sample.raw")
 
     def test_an_electrospray_inlet_is_not_a_second_ionization_term(self):
         # Both terms live under <source>; only "electrospray ionization" is the source.

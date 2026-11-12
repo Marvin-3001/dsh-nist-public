@@ -58,6 +58,64 @@ class HitlessReportTests(unittest.TestCase):
         self.assertIn("resultCopy", text)
 
 
+class AcquisitionSectionTests(unittest.TestCase):
+    """The header facts read for every search must reach the report."""
+
+    ACQUISITION = {
+        "ionization": ["electron ionization"],
+        "analyzers": ["quadrupole"],
+        "instrumentModels": ["SingleQuadrupole"],
+        "sourceFiles": [
+            {"id": "SF1", "name": "Contents.xml"},
+            {"id": "SF2", "name": "MSScan.bin"},
+            {"id": "SF3", "name": "MSTs.xml"},
+            {"id": "SF4", "name": "sample_info.xml"},
+        ],
+        "defaultSourceFile": "MSScan.bin",
+        "modelNote": None,
+        "error": None,
+        "notApplicable": False,
+    }
+
+    def test_the_instrument_facts_are_rendered(self):
+        text = render(
+            NO_HITS,
+            query={"source": "x.mzML", "acquisition": self.ACQUISITION},
+        )
+
+        self.assertIn("acquisition.instrumentModel", text)
+        self.assertIn("SingleQuadrupole", text)
+        self.assertIn("acquisition.ionization", text)
+        self.assertIn("electron ionization", text)
+        # Four source files: count plus the first three names, not all four and not the
+        # first one posing as "the source".
+        self.assertIn("4 个：Contents.xml, MSScan.bin, MSTs.xml …", text)
+        self.assertIn("acquisition.defaultSourceFile", text)
+        self.assertIn("MSScan.bin", text)
+
+    def test_a_peak_csv_says_the_input_cannot_carry_metadata(self):
+        text = render(
+            NO_HITS,
+            query={
+                "source": "x.csv",
+                "acquisition": {
+                    "notApplicable": True,
+                    "error": "a single-spectrum peak CSV records no acquisition metadata",
+                },
+            },
+        )
+
+        self.assertIn("not applicable", text)
+        self.assertIn("peak CSV", text)
+
+    def test_a_run_without_acquisition_renders_no_acquisition_rows(self):
+        # nist_hits parses an existing result file: it never read a header, so inventing
+        # rows for it would fabricate facts.
+        text = render(NO_HITS, query={"source": "x.msp"})
+
+        self.assertNotIn("acquisition.", text)
+
+
 class SelectionFieldTests(unittest.TestCase):
     def test_both_the_requested_and_the_used_retention_time_are_shown(self):
         # In apex/window mode the used time is the apex scan's, so a report that showed
