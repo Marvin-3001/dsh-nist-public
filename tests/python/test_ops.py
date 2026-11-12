@@ -14,6 +14,7 @@ A level that cannot be verified warns; a level that is known to be wrong is refu
 from __future__ import annotations
 
 import datetime as _datetime
+import json
 import pathlib
 import sys
 import tempfile
@@ -308,6 +309,36 @@ class AcquisitionRecordingTests(unittest.TestCase):
         # The header was read even though no inference was needed.
         read_acquisition.assert_called_once()
         self.assertIsNone(prepared["inference"])
+
+    def test_a_method_snapshot_is_recorded_with_its_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot = pathlib.Path(tmp) / "sample.method.json"
+            snapshot.write_text(
+                json.dumps(
+                    {
+                        "source": "<redacted:sample.d>",
+                        "method": {
+                            "status": "parsed",
+                            "identity": {"name": "m.m"},
+                            "provenance": {"BinPump_1.xml": {"sha256": "a" * 64}},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            prepared, _ = self._prepare(methodJson=str(snapshot))
+
+        # 快照同时进 query（报告读它）与 snapshot（档案留它），并带自己的摘要。
+        self.assertEqual(prepared["query"]["methodSnapshot"]["methodStatus"], "parsed")
+        self.assertEqual(prepared["snapshot"]["methodSnapshot"]["identityName"], "m.m")
+        self.assertEqual(len(prepared["snapshot"]["methodSnapshot"]["sha256"]), 64)
+
+    def test_without_method_json_there_is_no_snapshot_block(self):
+        prepared, _ = self._prepare()
+
+        # 没有传就**不出现**这个键：空块会被读成"方法为空"。
+        self.assertNotIn("methodSnapshot", prepared["query"])
+        self.assertNotIn("methodSnapshot", prepared["snapshot"])
         self.assertEqual(
             prepared["query"]["acquisition"]["instrumentModels"], ["Model X"]
         )
@@ -468,3 +499,67 @@ class RunArtifactUniquenessTests(unittest.TestCase):
 
         self.assertEqual(caught.exception.code, "RUN_ID_CONFLICT")
         self.assertEqual(hits.read_text(encoding="utf-8"), "original\n")
+
+
+class MethodSnapshotTests(unittest.TestCase):
+    """``methodJson`` 的读取与校验（S9）。
+
+    方法快照是"这条谱来自哪个方法"的唯一证据：读不到就按名字拒，**绝不**当成空块挂上。
+    """
+
+    def _write(self, root: pathlib.Path, payload: object) -> pathlib.Path:
+        path = root / "sample.method.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def test_a_missing_file_is_refused_by_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "nope.method.json"
+            with self.assertRaises(ops.OpError) as caught:
+                ops._load_method_snapshot(str(path))
+        self.assertEqual(caught.exception.code, "METHOD_SNAPSHOT_MISSING")
+
+    def test_unreadable_json_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "bad.method.json"
+            path.write_text("{not json", encoding="utf-8")
+            with self.assertRaises(ops.OpError) as caught:
+                ops._load_method_snapshot(str(path))
+        self.assertEqual(caught.exception.code, "METHOD_SNAPSHOT_UNREADABLE")
+
+    def test_a_payload_without_a_method_object_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write(pathlib.Path(tmp), {"source": "x.d"})
+            with self.assertRaises(ops.OpError) as caught:
+                ops._load_method_snapshot(str(path))
+        self.assertEqual(caught.exception.code, "METHOD_SNAPSHOT_UNREADABLE")
+
+    def test_a_valid_snapshot_carries_the_digest_and_the_file_hashes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write(
+                pathlib.Path(tmp),
+                {
+                    "source": "<redacted:sample.d>",
+                    "method": {
+                        "status": "parsed",
+                        "msStatus": "parsed",
+                        "gcStatus": "missing",
+                        "directory": "method.m",
+                        "identity": {"name": "method.m"},
+                        "provenance": {
+                            "BinPump_1.xml": {"sha256": "a" * 64},
+                            "AcqMethod.xml": {"sha256": "b" * 64},
+                        },
+                    },
+                },
+            )
+            loaded = ops._load_method_snapshot(str(path))
+
+        self.assertEqual(loaded["methodStatus"], "parsed")
+        self.assertEqual(loaded["msStatus"], "parsed")
+        self.assertEqual(loaded["identityName"], "method.m")
+        self.assertEqual(
+            loaded["files"],
+            {"BinPump_1.xml": "a" * 64, "AcqMethod.xml": "b" * 64},
+        )
+        self.assertEqual(len(loaded["sha256"]), 64)

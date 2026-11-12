@@ -144,6 +144,37 @@ def _acquisition_rows(acquisition: Mapping[str, Any]) -> list[tuple[str, Any]]:
     return rows
 
 
+def _method_rows(method_snapshot: Mapping[str, Any]) -> list[tuple[str, Any]]:
+    """Rows for the method snapshot the caller passed as ``methodJson``.
+
+    The method files are the only evidence of "which method this spectrum came from", so
+    the path and the digest of the snapshot are printed; the per-file hashes stay in the
+    snapshot (the list is capped here like ``sourceFiles``).
+    """
+
+    rows: list[tuple[str, Any]] = []
+    if method_snapshot.get("path"):
+        rows.append(("method.json", method_snapshot["path"]))
+    if method_snapshot.get("sha256"):
+        rows.append(("method.json sha256", method_snapshot["sha256"]))
+    for key, label in (
+        ("methodStatus", "method.status"),
+        ("msStatus", "method.msStatus"),
+        ("gcStatus", "method.gcStatus"),
+    ):
+        if method_snapshot.get(key) is not None:
+            rows.append((label, method_snapshot[key]))
+    if method_snapshot.get("identityName"):
+        rows.append(("method.identity.name", method_snapshot["identityName"]))
+    files = method_snapshot.get("files")
+    if isinstance(files, Mapping) and files:
+        names = [str(name) for name in files]
+        shown = ", ".join(names[:3])
+        suffix = "" if len(names) <= 3 else " …"
+        rows.append(("method.files", f"{len(names)} 个：{shown}{suffix}"))
+    return rows
+
+
 def render_report(
     *,
     run_id: str,
@@ -184,6 +215,10 @@ def render_report(
     acquisition = query.get("acquisition")
     if isinstance(acquisition, Mapping) and acquisition:
         for label, value in _acquisition_rows(acquisition):
+            lines.append(f"| {label} | {_format_value(value)} |")
+    method_snapshot = query.get("methodSnapshot")
+    if isinstance(method_snapshot, Mapping) and method_snapshot:
+        for label, value in _method_rows(method_snapshot):
             lines.append(f"| {label} | {_format_value(value)} |")
     lines.append("")
 

@@ -201,5 +201,36 @@ class SnapshotShapeTests(unittest.TestCase):
         self.assertNotIn("不代表检索范围", text)
 
 
+    def test_the_method_snapshot_is_rendered_in_section_1(self) -> None:
+        # S9：报告要能指回那份方法快照（路径 + sha256 + 状态 + 文件名）。
+        text = render(
+            NO_HITS,
+            query={
+                "source": "x.msp",
+                "spectrumType": "msms",
+                "methodSnapshot": {
+                    "path": "out/sample.method.json",
+                    "sha256": "c" * 64,
+                    "methodStatus": "parsed",
+                    "msStatus": "parsed",
+                    "gcStatus": "missing",
+                    "identityName": "Example method.m",
+                    "files": {"BinPump_1.xml": "a" * 64, "AcqMethod.xml": "b" * 64},
+                },
+            },
+        )
+
+        self.assertIn("| method.json | out/sample.method.json |", text)
+        self.assertIn("| method.json sha256 |", text)
+        self.assertIn("| method.status | parsed |", text)
+        self.assertIn("| method.identity.name | Example method.m |", text)
+        self.assertIn("| method.files | 2 个：BinPump_1.xml, AcqMethod.xml |", text)
+
+    def test_no_method_snapshot_means_no_method_rows(self) -> None:
+        text = render(NO_HITS, query={"source": "x.msp", "spectrumType": "ei"})
+
+        self.assertNotIn("method.json", text)
+
+
 if __name__ == "__main__":
     unittest.main()

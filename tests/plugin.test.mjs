@@ -740,6 +740,26 @@ test('a dry run forwards preview and allowSparse to the worker', async () => {
   }
 })
 
+test('methodJson reaches the worker so the report can cite the method', async () => {
+  const runtime = makeRuntime()
+  try {
+    const stub = stubSearchBridge(runtime)
+    const tools = buildTools(stub.bridge, makeConfig(runtime), undefined, { spawn: () => ({ pid: 1 }) })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    await search.execute(
+      { source: 'x.csv', dryRun: true, methodJson: 'C:/data/sample.method.json' },
+      { signal: undefined },
+    )
+
+    const prepared = stub.calls.find((call) => call[0] === 'prepareQuery')
+    // 参数进了 schema 还不够：execute 的白名单漏掉就到不了 worker（S7 在 dsh-ms 踩过一次）。
+    assert.equal(search.parameters.properties.methodJson.type, 'string')
+    assert.equal(prepared[1].methodJson, 'C:/data/sample.method.json')
+  } finally {
+    runtime.cleanup()
+  }
+})
+
 test('a real search sends preview:false and does not invent allowSparse', async () => {
   const runtime = makeRuntime()
   try {

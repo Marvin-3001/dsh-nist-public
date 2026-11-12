@@ -21,6 +21,7 @@ Every operation takes and returns plain JSON-able data. Errors are raised as
 from __future__ import annotations
 
 import datetime as _datetime
+import hashlib
 import json
 import pathlib
 from typing import Any
@@ -199,6 +200,57 @@ SINGLE_PEAK_LIMIT = 1
 SPARSE_PEAK_LIMIT = 4
 
 
+def _load_method_snapshot(value: str) -> dict[str, Any]:
+    """Read the ``method.json`` an upstream converter wrote and fingerprint it.
+
+    mzML carries no LC method: the gradient / column / autosampler record lives in the
+    vendor ``.d`` and, next to a converted file, in ``<stem>.method.json`` (dsh-ms writes
+    it). A NIST report that cites the method therefore has to point at **that file** and
+    at its digest — otherwise "which method did this spectrum come from" is unanswerable
+    from the archive.
+
+    The snapshot is read, not trusted: a missing file, an unreadable one, or one without a
+    ``method`` object is refused by name rather than silently attached as ``{}``.
+    """
+
+    path = pathlib.Path(value).expanduser()
+    if not path.is_file():
+        raise OpError("METHOD_SNAPSHOT_MISSING", f"methodJson '{path}' does not exist")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise OpError(
+            "METHOD_SNAPSHOT_UNREADABLE",
+            f"methodJson '{path}' could not be read: {type(error).__name__}: {error}",
+        ) from error
+    method = payload.get("method") if isinstance(payload, dict) else None
+    if not isinstance(method, dict):
+        raise OpError(
+            "METHOD_SNAPSHOT_UNREADABLE",
+            f"methodJson '{path}' has no 'method' object; it is not a dsh-ms method snapshot",
+        )
+
+    provenance = method.get("provenance")
+    files: dict[str, str] = {}
+    if isinstance(provenance, dict):
+        for name, entry in provenance.items():
+            if isinstance(entry, dict) and entry.get("sha256"):
+                files[str(name)] = str(entry["sha256"])
+    identity = method.get("identity")
+    identity = identity if isinstance(identity, dict) else {}
+
+    return {
+        "path": str(path),
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "methodStatus": method.get("status"),
+        "msStatus": method.get("msStatus"),
+        "gcStatus": method.get("gcStatus"),
+        "directory": method.get("directory"),
+        "identityName": identity.get("name"),
+        "files": files,
+    }
+
+
 def sparse_spectrum_reason(peak_count: int) -> str | None:
     """``'single'`` / ``'sparse'`` when the query is too thin for a library match, else None.
 
@@ -238,6 +290,11 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
     source = _path(args, "source")
     if not source.exists():
         raise OpError("SOURCE_MISSING", f"'{source}' does not exist")
+
+    # Fail fast on a bad method snapshot: it is an extra archive reference, not part of the
+    # spectrum selection, and a run refused for it must not leave a query behind.
+    method_json = _optional(args, "methodJson", str)
+    method_snapshot = _load_method_snapshot(method_json) if method_json else None
 
     # Read once: `detect_kind` inspects the file head, and the snapshot needs the same
     # answer the level guard below reasons about.
@@ -484,6 +541,10 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
     # them from the query, and a snapshot that omitted them could not explain why the
     # evidence said what it said.
     snapshot["acquisition"] = acquisition.as_dict()
+    if method_snapshot is not None:
+        # The method record travels with the archive for the same reason the acquisition
+        # facts do: a report that cites a method must let a reader find it.
+        snapshot["methodSnapshot"] = method_snapshot
     if inference is not None:
         snapshot["inference"] = inference.as_dict()
 
@@ -511,6 +572,11 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
             "basePeakMz": selected.base_peak_mz,
             "basePeakIntensity": selected.base_peak_intensity,
             "acquisition": acquisition.as_dict(),
+            **(
+                {"methodSnapshot": method_snapshot}
+                if method_snapshot is not None
+                else {}
+            ),
         },
         "topPeaks": [[mz, intensity] for mz, intensity in selected.top_peaks(QUOTED_PEAKS)],
         "warnings": warnings,

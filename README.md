@@ -19,7 +19,7 @@
 | 工具 | 作用 |
 |---|---|
 | `nist_check` | 只做环境预检，不检索：运行副本是否完整、档位（EI / Tandem）与请求是否一致、自动检索是否开启、命中上限、档位列出的库、**列出的库是否属于该档位的谱型与声明的库族**、已核对的库目录、库根与已安装库目录（列不出来时 `installedLibraries` 为 `null`，不是空数组）、是否已有 NIST 实例在跑（本插件自己的检索进行中时降为警告）；并列出所有已部署档位与 `auto` 能选什么 |
-| `nist_search` | 主流程：选谱 → 读 mzML 头（采集元数据）→ 写 MSP 查询谱 → 驱动 NIST 检索 → 落盘 `hits.csv` + `report.md`。`profile="auto"` 可按数据自动选档位，`dryRun=true` 可只预览选择 |
+| `nist_search` | 主流程：选谱 → 读 mzML 头（采集元数据）→ 写 MSP 查询谱 → 驱动 NIST 检索 → 落盘 `hits.csv` + `report.md`。`profile="auto"` 可按数据自动选档位，`dryRun=true` 可只预览选择；`methodJson=` 可把上游的 `<stem>.method.json` 引进来（报告里给出方法与哈希，见下） |
 | `nist_hits` | 只重新解析一份已存在的 NIST 结果文件（不启动 NIST），用于补报告或复读历史结果 |
 
 ## 准备清单
@@ -238,6 +238,7 @@ nist_hits    resultPath=C:/out/dsh-nist/logs/r20260101-120000-000-01.SRCRESLT.tx
 | `peakBudgetBytes` | 提交谱**峰表块**的字节预算，默认 `140000`（NIST 声明的谱图上限），最小 1000。超预算时按强度从最弱开始裁，报告写明裁了多少。调大不会突破 NIST 自己的限制（它仍会裁，而且那一刀不会被报告） |
 | `topN` | 报告显示多少条命中（至少 1）；默认取该档位的 `topN` |
 | `name` | 写进 MSP 与报告的查询名；省略时按“文件名 + RT + 级数”生成，这份自动名正是把一次检索追回到那张扫描的依据 |
+| `methodJson` | 可选：上游转换器写在 mzML 旁边的 `<stem>.method.json`（`dsh-ms` 会写）。传了就会读它、记下**它自己的 sha256**，并把路径/状态/方法名/方法文件哈希印进报告第 1 节——mzML 不携带 LC 方法，没有它，报告答不出“这条谱来自哪个梯度/柱温”。文件缺失或读不出会以 `METHOD_SNAPSHOT_MISSING` / `METHOD_SNAPSHOT_UNREADABLE` 拒绝，**不会**挂一个空块 |
 | `outputDir` | 产物目录（**本插件的产物根**）；默认是调用会话工作区的 `output/dsh-nist` |
 
 `topN` / `peakBudgetBytes` 的下限在调用层校验（参数 schema 只有类型与枚举，表达不了数值边界）：
@@ -256,6 +257,24 @@ nist_hits    resultPath=C:/out/dsh-nist/logs/r20260101-120000-000-01.SRCRESLT.tx
   缓存里没有可用版本时只按名称匹配，并在 `modelNote` 里说明，不会猜一个机型。
 - 峰表 CSV 的 `acquisition` 是 `notApplicable: true` 加原因：这种输入本身不携带采集元数据。
 - `dryRun=true` 也会返回 `query`，所以「它从文件里读到了什么」在真正检索之前就能看到。
+
+### 方法快照（`methodJson`）
+
+mzML 的**文件头不携带 LC 方法**（梯度、柱温、进样参数只在厂商 `.d` 里）。所以一次检索如果只
+归档 mzML，报告答不出"这条谱来自哪个方法"。把上游写的 `<stem>.method.json` 传进来即可：
+
+```text
+nist_search  source=C:/out/run.mzML  retentionTimeMin=15.54  msLevel=2  profile=auto \
+             methodJson=C:/out/run.method.json
+```
+
+- 读的是**那份文件**：记它自己的 `sha256`，并取出方法块的状态（`method.status` / `msStatus` /
+  `gcStatus`）、方法名、以及每个方法文件的哈希（数量有上限，完整列表在 `methodSnapshot.files`）。
+- 三处可见：返回值的 `query.methodSnapshot`、报告的「提交的查询谱」表（`method.json` /
+  `method.json sha256` / `method.status` / `method.identity.name` / `method.files`）、
+  快照的 `snapshot.methodSnapshot`。
+- **缺失或读不出会被拒绝**（`METHOD_SNAPSHOT_MISSING` / `METHOD_SNAPSHOT_UNREADABLE`），
+  不挂空块——空块会被读成"方法为空"。不传就整块不出现。
 
 ### 自动选档位（`profile="auto"`）
 
