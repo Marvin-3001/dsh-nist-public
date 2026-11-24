@@ -125,13 +125,13 @@ class SnapshotReproducibilityTests(unittest.TestCase):
         # These filters leave 4 peaks, so the sparse guard is escaped explicitly — and that
         # choice is itself a parameter that has to be recorded.
         prepared = self._prepare(
-            mode="nearest", windowMin=0.03, merge="mean", mergeTolerance=0.02,
+            scanMode="nearest", windowMin=0.03, merge="mean", mergeTolerance=0.02,
             mzMin=60.0, mzMax=200.0, minIntensity=100.0, minRelativePercent=2.5,
             peakBudgetBytes=20000, name="explicit-name", allowSparse=True,
         )
         snapshot = prepared["snapshot"]
         expected = {
-            "mode": "nearest", "windowMin": 0.03, "merge": "mean", "mergeTolerance": 0.02,
+            "scanMode": "nearest", "windowMin": 0.03, "merge": "mean", "mergeTolerance": 0.02,
             "mzMin": 60.0, "mzMax": 200.0, "minIntensity": 100.0, "minRelativePercent": 2.5,
             "peakBudgetBytes": 20000, "name": "explicit-name", "readMsLevel": 2,
             "allowSparse": True,

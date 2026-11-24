@@ -320,7 +320,7 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
     # actually be used. They are then both applied and recorded, so the snapshot cannot
     # drift from the run it describes — which is the whole point of the snapshot
     # (README: "没有这一节，同样的结果无法解释也无法复现"). Defaults live here only.
-    mode = args.get("mode", "nearest")
+    mode = args.get("scanMode", "nearest")
     requested_retention_time = _optional(args, "retentionTimeMin", (int, float))
     window_min = float(args.get("windowMin", 0.05))
     ms_level = _optional(args, "readMsLevel", int)
@@ -413,7 +413,7 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
                 "MS_LEVEL_NOT_MS2",
                 f"an MS/MS search needs an MS2 (or higher) scan, but the selection is "
                 f"MS{selected.ms_level} (sourceKind={source_kind}, "
-                f"mode={mode}, "
+                f"scanMode={mode}, "
                 f"retentionTimeMin={selected.retention_time_min}). Pass readMsLevel=2, or select the "
                 "retention time of a product-ion scan.",
             )
@@ -495,7 +495,7 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
         # Selection: what was asked for, and what was actually used. `retentionTimeMin`
         # keeps its name (the used scan's time) and `requestedRetentionTimeMin` is added so
         # an apex/window run can be reproduced from the report alone.
-        "mode": mode,
+        "scanMode": mode,
         "requestedRetentionTimeMin": requested_retention_time,
         "retentionTimeMin": selected.retention_time_min,
         "readMsLevel": selected.ms_level,
@@ -562,7 +562,7 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
             "spectrumType": spectrum_type,
             "requestedRetentionTimeMin": requested_retention_time,
             "retentionTimeMin": selected.retention_time_min,
-            "mode": mode,
+            "scanMode": mode,
             "readMsLevel": selected.ms_level,
             "msLevels": selected.ms_levels,
             "precursorMz": precursor,

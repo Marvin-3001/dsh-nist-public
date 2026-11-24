@@ -585,7 +585,7 @@ def select_spectrum(
     """
 
     if mode not in {"nearest", "apex", "window"}:
-        raise SpectrumError("BAD_MODE", f"mode must be nearest, apex or window; got {mode!r}")
+        raise SpectrumError("BAD_MODE", f"scanMode must be nearest, apex or window; got {mode!r}")
 
     kind = detect_kind(path)
     if kind == "peaks-csv":

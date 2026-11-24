@@ -548,7 +548,7 @@ test('the search tool lets the model express both spectrum types and a precursor
     assert.equal(search.parameters.type, 'object')
     const props = search.parameters.properties
     assert.deepEqual(props.spectrumType.enum, ['ei', 'msms'])
-    assert.deepEqual(props.mode.enum, ['nearest', 'apex', 'window'])
+    assert.deepEqual(props.scanMode.enum, ['nearest', 'apex', 'window'])
     assert.ok(search.parameters.required.includes('source'))
     assert.ok(props.precursorMz, 'MS/MS needs a precursor parameter')
     assert.match(props.precursorMz.description, /never inferred|never guessed/)
