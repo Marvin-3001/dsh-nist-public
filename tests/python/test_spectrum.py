@@ -411,7 +411,7 @@ class RealMzmlTests(unittest.TestCase):
         # The message must name the levels that were found and say how to proceed, or the
         # caller is left with a refusal and no next step.
         self.assertIn(str(span), caught.exception.message)
-        self.assertIn("msLevel", caught.exception.message)
+        self.assertIn("readMsLevel", caught.exception.message)
 
     def test_pinning_one_level_makes_the_same_window_usable(self):
         found = self._a_window_spanning_levels()

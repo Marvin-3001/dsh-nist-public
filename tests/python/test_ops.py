@@ -65,23 +65,23 @@ class PrepareQueryPolicyTests(unittest.TestCase):
         # The exact shape that used to slip through: a Tandem search with an explicit
         # precursor, selecting an MS1 scan. The precursor must not be able to excuse it.
         with self.assertRaises(ops.OpError) as caught:
-            self._prepare(msLevel=1)
+            self._prepare(readMsLevel=1)
 
         self.assertEqual(caught.exception.code, "MS_LEVEL_NOT_MS2")
         self.assertIn("MS1", caught.exception.message)
-        self.assertIn("msLevel=2", caught.exception.message)
+        self.assertIn("readMsLevel=2", caught.exception.message)
         self.assertIn("mzml", caught.exception.message)
 
     def test_an_msms_search_accepts_an_ms2_spectrum(self):
-        prepared = self._prepare(msLevel=2)
-        self.assertEqual(prepared["snapshot"]["msLevel"], 2)
+        prepared = self._prepare(readMsLevel=2)
+        self.assertEqual(prepared["snapshot"]["readMsLevel"], 2)
         self.assertEqual(prepared["snapshot"]["msLevels"], [2])
 
     def test_an_ei_search_may_use_an_ms1_spectrum(self):
         # EI is a nominal-mass MS1 technique: refusing MS1 there would break the main
         # use of the plugin, so the guard must be scoped to msms.
-        prepared = self._prepare(spectrumType="ei", msLevel=1, precursorMz=None)
-        self.assertEqual(prepared["snapshot"]["msLevel"], 1)
+        prepared = self._prepare(spectrumType="ei", readMsLevel=1, precursorMz=None)
+        self.assertEqual(prepared["snapshot"]["readMsLevel"], 1)
 
     def test_a_peak_csv_warns_about_the_unknown_level_instead_of_failing(self):
         if REAL_CSV is None or not REAL_CSV.exists():
@@ -89,7 +89,7 @@ class PrepareQueryPolicyTests(unittest.TestCase):
 
         prepared = self._prepare(source=str(REAL_CSV), retentionTimeMin=None)
 
-        self.assertIsNone(prepared["snapshot"]["msLevel"])
+        self.assertIsNone(prepared["snapshot"]["readMsLevel"])
         self.assertEqual(prepared["snapshot"]["msLevels"], [])
         self.assertEqual(prepared["snapshot"]["sourceKind"], "peaks-csv")
         self.assertTrue(
@@ -111,7 +111,7 @@ class SnapshotReproducibilityTests(unittest.TestCase):
                 "source": str(REAL_MZML),
                 "spectrumType": "msms",
                 "retentionTimeMin": REAL_RT,
-                "msLevel": 2,
+                "readMsLevel": 2,
                 "precursorMz": 144.9825,
                 "topN": 2,
                 "scratchDir": scratch,
@@ -133,7 +133,7 @@ class SnapshotReproducibilityTests(unittest.TestCase):
         expected = {
             "mode": "nearest", "windowMin": 0.03, "merge": "mean", "mergeTolerance": 0.02,
             "mzMin": 60.0, "mzMax": 200.0, "minIntensity": 100.0, "minRelativePercent": 2.5,
-            "peakBudgetBytes": 20000, "name": "explicit-name", "msLevel": 2,
+            "peakBudgetBytes": 20000, "name": "explicit-name", "readMsLevel": 2,
             "allowSparse": True,
         }
         for key, value in expected.items():
@@ -361,7 +361,7 @@ class AcquisitionRecordingTests(unittest.TestCase):
         self.assertIn("peak CSV", acquisition["error"])
 
     def test_auto_still_uses_the_same_facts_for_its_decision(self):
-        prepared, _ = self._prepare(spectrumType="auto", msLevel=2)
+        prepared, _ = self._prepare(spectrumType="auto", readMsLevel=2)
 
         self.assertEqual(prepared["inference"]["verdict"], "msms")
         # The evidence now quotes the model it read.

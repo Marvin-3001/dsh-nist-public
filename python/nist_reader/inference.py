@@ -237,7 +237,7 @@ def infer(
             "Tandem profiles are for product-ion spectra from ESI/APCI",
             evidence,
             (
-                "select an MS1 scan (pass msLevel=1 or the MS1 retention time)",
+                "select an MS1 scan (pass readMsLevel=1 or the MS1 retention time)",
                 "pass profile=<name> explicitly only if your Tandem library contains EI product ions",
             ),
         )
@@ -266,7 +266,7 @@ def infer(
                 f"the selected scan is MS1, but the file contains {file_ms2} MS2 scan(s)",
                 evidence,
                 (
-                    f"pass msLevel=2 (the file has {file_ms2} MS2 scans), and confirm the "
+                    f"pass readMsLevel=2 (the file has {file_ms2} MS2 scans), and confirm the "
                     "precursor matches the compound you want",
                     "or pass the retention time of an MS2 scan",
                 ),

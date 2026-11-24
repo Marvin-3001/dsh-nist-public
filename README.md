@@ -213,8 +213,8 @@ nist_check   profile=ei-mainlib
 
 nist_search  source=C:/data/sample.mzML   retentionTimeMin=15.9459  profile=ei-mainlib  minRelativePercent=1.0
 nist_search  source=C:/data/sample.mzML   retentionTimeMin=15.9459  profile=auto  dryRun=true
-nist_search  source=C:/data/sample.mzML   retentionTimeMin=0.5048   profile=auto  msLevel=2
-nist_search  source=C:/out/run.mzML       retentionTimeMin=12.34    spectrumType=msms  msLevel=2
+nist_search  source=C:/data/sample.mzML   retentionTimeMin=0.5048   profile=auto  readMsLevel=2
+nist_search  source=C:/out/run.mzML       retentionTimeMin=12.34    spectrumType=msms  readMsLevel=2
 
 nist_hits    resultPath=C:/out/dsh-nist/logs/r20260101-120000-000-01.SRCRESLT.txt
 ```
@@ -231,7 +231,7 @@ nist_hits    resultPath=C:/out/dsh-nist/logs/r20260101-120000-000-01.SRCRESLT.tx
 | `retentionTimeMin` | 保留时间（分钟）；mzML 必需，峰表 CSV 忽略 |
 | `mode` | `nearest`（默认，最近一张谱）、`apex`（窗口内最强的一张）、`window`（窗口内所有谱合并）；峰表 CSV 只支持 `nearest`。**窗口跨越多个 MS 级数时会被拒绝**（见下） |
 | `windowMin` | `apex` / `window` 的窗口半宽，默认 0.05 分钟 |
-| `msLevel` | 限定 MS 级数，如 2 表示只找 MS2 谱。`msms` 检索**必须**落到 MS2 及以上：选中的若是 MS1 谱，会以 `MS_LEVEL_NOT_MS2` 拒绝而不是提交 |
+| `readMsLevel` | 限定 MS 级数，如 2 表示只找 MS2 谱。`msms` 检索**必须**落到 MS2 及以上：选中的若是 MS1 谱，会以 `MS_LEVEL_NOT_MS2` 拒绝而不是提交 |
 | `precursorMz` | MS/MS 的母离子 m/z；覆盖文件里读到的值 |
 | `mzMin` / `mzMax` / `minIntensity` / `minRelativePercent` | 提交前的峰过滤；`minRelativePercent` 按基峰百分比裁掉弱峰（默认 0 = 不裁） |
 | `mergeTolerance` | `window` 合并时视为同一峰的 m/z 跨度，默认 0.01 Da |
@@ -264,7 +264,7 @@ mzML 的**文件头不携带 LC 方法**（梯度、柱温、进样参数只在�
 归档 mzML，报告答不出"这条谱来自哪个方法"。把上游写的 `<stem>.method.json` 传进来即可：
 
 ```text
-nist_search  source=C:/out/run.mzML  retentionTimeMin=15.54  msLevel=2  profile=auto \
+nist_search  source=C:/out/run.mzML  retentionTimeMin=15.54  readMsLevel=2  profile=auto \
              methodJson=C:/out/run.method.json
 ```
 
@@ -285,7 +285,7 @@ MS 级别与母离子、以及文件里 MS1/MS2 的条数，按固定规则判�
 |---|---|
 | `electron ionization` + 选中 MS1 | `ei` / `mainlib` |
 | `electrospray` / `microelectrospray` / `APCI` + 选中 MS2 + 母离子 | `msms`；分析器含 TOF/Orbitrap/FT-ICR 选 `hr`，只有四极/离子阱选 `lr`，APCI 选 `apci` |
-| 同上但选中 MS1 且文件里有 MS2 | `INFERENCE_WRONG_LEVEL`，提示 `msLevel=2` 并确认母离子 |
+| 同上但选中 MS1 且文件里有 MS2 | `INFERENCE_WRONG_LEVEL`，提示 `readMsLevel=2` 并确认母离子 |
 | 同上但只有 MS1 | `INFERENCE_UNSUPPORTED`（LC-MS1 没有本插件支持的检索类型） |
 | `electron ionization` + 选中 MS2 | `INFERENCE_UNSUPPORTED`（EI-MS/MS） |
 | 没写电离方式 + MS2 + 母离子 | `msms`（`supported`，并声明 EI-MS/MS 不能排除） |
@@ -307,7 +307,7 @@ MS 级别与母离子、以及文件里 MS1/MS2 的条数，按固定规则判�
 - **MS/MS 必须有母离子**：优先从 mzML 的 precursor 列表读；读不到就**不猜**，直接报错要求显式传
   `precursorMz`。EI 谱不接受母离子，传了会被省略并给出一条警告。
 - **MS/MS 必须落在 MS2 及以上**：`msms` 检索若选中一张 MS1 谱，会以 `MS_LEVEL_NOT_MS2` 拒绝，并告诉你
-  传 `msLevel=2`。MS1 谱没有碎片，拿去查 Tandem 库会稳稳地返回到似是而非的命中，所以这里不"自动挑一张
+  传 `readMsLevel=2`。MS1 谱没有碎片，拿去查 Tandem 库会稳稳地返回到似是而非的命中，所以这里不"自动挑一张
   MS2"也不提交——由你决定要看哪个级数。峰表 CSV 不含级数信息，这种情况下只给警告（**无法验证 ≠ 通过**）。
 - **峰数太少的谱不送去查库**：判据是**最终提交的那张峰表**的峰数（`minRelativePercent` 与
   `peakBudgetBytes` 都裁完之后），不是文件里原始的峰数——否则会拿 NIST 根本看不到的峰来下结论。
@@ -319,7 +319,7 @@ MS 级别与母离子、以及文件里 MS1/MS2 的条数，按固定规则判�
   不产生命中表与报告，但会写下那份查询 MSP（与真检索相同）；快照由检索收尾时写，所以磁盘上不会留下快照。
 - **`window` 不跨 MS 级数**：窗口里同时含 MS1 与 MS2 时以 `MIXED_MS_LEVEL_WINDOW` 拒绝，错误里点名实际
   出现过的级数。把前体离子谱和产物离子谱相加会造出一张**从未被采集过**的谱。
-- 报告第 1 节同时给出 `msLevel`（选中的级数）与 `msLevels`（参与合并的全部级数）；峰表 CSV 两者都显示 `—`。
+- 报告第 1 节同时给出 `readMsLevel`（选中的级数）与 `msLevels`（参与合并的全部级数）；峰表 CSV 两者都显示 `—`。
 - **`requestedRetentionTimeMin` 与 `retentionTimeMin` 都会记录**：前者是你请求的时刻，后者是**实际使用**的那张
   扫描（`apex`/`window` 模式下通常是 apex 扫描的时间，与请求值不同）。只记一个的报告无法被复现。
 - **"无法理解的命中行"与"没有命中"是两件不同的事**：结果文件里有本工具不认识的命中行时，工具标题与报告都会

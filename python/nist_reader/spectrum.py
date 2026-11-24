@@ -651,14 +651,14 @@ def select_spectrum(
                 # same species. Merging different ms levels would build a spectrum that
                 # was never acquired — a chimera of precursor and product ions — and a
                 # library search on it can return a confident, meaningless hit. Refuse,
-                # and name the levels so the caller can pass msLevel.
+                # and name the levels so the caller can pass readMsLevel.
                 window_levels = sorted({index.ms_levels[i] for i in chosen})
                 if len(window_levels) > 1:
                     raise SpectrumError(
                         "MIXED_MS_LEVEL_WINDOW",
                         f"the {window_min} min window around {retention_time_min} min spans MS "
                         f"levels {window_levels}; merging them would build a spectrum that was "
-                        "never acquired. Pass msLevel to pick one (e.g. msLevel=2 for "
+                        "never acquired. Pass readMsLevel to pick one (e.g. readMsLevel=2 for "
                         "product-ion scans), or narrow windowMin.",
                     )
 

@@ -127,7 +127,7 @@ class SelectionFieldTests(unittest.TestCase):
                 "spectrumType": "msms",
                 "requestedRetentionTimeMin": 0.1984,
                 "retentionTimeMin": 0.2320,
-                "msLevel": 2,
+                "readMsLevel": 2,
                 "msLevels": [2],
             },
         )
@@ -136,8 +136,8 @@ class SelectionFieldTests(unittest.TestCase):
         self.assertIn("| msLevels | [2] |", text)
 
     def test_an_unknown_value_renders_as_a_dash(self):
-        text = render(NO_HITS, query={"source": "x.csv", "msLevel": None, "msLevels": []})
-        self.assertIn("| msLevel | — |", text)
+        text = render(NO_HITS, query={"source": "x.csv", "readMsLevel": None, "msLevels": []})
+        self.assertIn("| readMsLevel | — |", text)
         self.assertIn("| msLevels | — |", text)
 
 

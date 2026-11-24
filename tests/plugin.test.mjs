@@ -1581,6 +1581,27 @@ test('an explicit query name reaches the MSP build', async () => {
   }
 })
 
+test('a call still naming the pre-rename msLevel is rejected rather than ignored', async () => {
+  // 参数根是开放对象，未声明的键能穿过 `defineTool` 的校验；旧键若被静默丢弃，
+  // 选区会退化成"没指定级数"。这里锁住"明确报错且不触达 worker"。
+  const runtime = makeRuntime()
+  try {
+    const stub = stubSearchBridge(runtime)
+    const tools = buildTools(stub.bridge, makeConfig(runtime), undefined, { spawn: () => ({}) })
+    const search = tools.find((tool) => tool.name === SEARCH_TOOL_NAME)
+    await assert.rejects(
+      () => search.execute(
+        { source: 'x.csv', retentionTimeMin: 3.0319, msLevel: 2, dryRun: true },
+        { signal: undefined },
+      ),
+      /msLevel was renamed to readMsLevel/,
+    )
+    assert.equal(stub.calls.length, 0, 'a stale argument must not reach the worker')
+  } finally {
+    runtime.cleanup()
+  }
+})
+
 test('auto without a settled family records why the profile was chosen', async () => {
   const runtime = makeRuntime()
   try {

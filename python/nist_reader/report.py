@@ -208,7 +208,7 @@ def render_report(
     lines.append("| 项 | 值 |")
     lines.append("|---|---|")
     for key in ("source", "spectrumType", "requestedRetentionTimeMin", "retentionTimeMin",
-                "mode", "msLevel", "msLevels", "precursorMz", "peakCount",
+                "mode", "readMsLevel", "msLevels", "precursorMz", "peakCount",
                 "basePeakMz", "basePeakIntensity"):
         if key in query:
             lines.append(f"| {key} | {_format_value(query[key])} |")

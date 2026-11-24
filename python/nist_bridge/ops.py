@@ -323,7 +323,7 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
     mode = args.get("mode", "nearest")
     requested_retention_time = _optional(args, "retentionTimeMin", (int, float))
     window_min = float(args.get("windowMin", 0.05))
-    ms_level = _optional(args, "msLevel", int)
+    ms_level = _optional(args, "readMsLevel", int)
     mz_min = _optional(args, "mzMin", (int, float))
     mz_max = _optional(args, "mzMax", (int, float))
     min_intensity = _optional(args, "minIntensity", (int, float))
@@ -414,7 +414,7 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
                 f"an MS/MS search needs an MS2 (or higher) scan, but the selection is "
                 f"MS{selected.ms_level} (sourceKind={source_kind}, "
                 f"mode={mode}, "
-                f"retentionTimeMin={selected.retention_time_min}). Pass msLevel=2, or select the "
+                f"retentionTimeMin={selected.retention_time_min}). Pass readMsLevel=2, or select the "
                 "retention time of a product-ion scan.",
             )
 
@@ -498,7 +498,7 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
         "mode": mode,
         "requestedRetentionTimeMin": requested_retention_time,
         "retentionTimeMin": selected.retention_time_min,
-        "msLevel": selected.ms_level,
+        "readMsLevel": selected.ms_level,
         "msLevels": selected.ms_levels,
         "windowMin": window_min,
         "merge": merge,
@@ -563,7 +563,7 @@ def op_prepare_query(args: dict[str, Any]) -> dict[str, Any]:
             "requestedRetentionTimeMin": requested_retention_time,
             "retentionTimeMin": selected.retention_time_min,
             "mode": mode,
-            "msLevel": selected.ms_level,
+            "readMsLevel": selected.ms_level,
             "msLevels": selected.ms_levels,
             "precursorMz": precursor,
             "precursorSource": precursor_source,

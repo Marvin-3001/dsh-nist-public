@@ -99,7 +99,7 @@ class DecideTests(unittest.TestCase):
     def test_esi_ms1_with_ms2_in_the_file_is_wrong_level(self):
         result = infer(esi_acq("orbitrap"), ScanFacts(ms_level=1, retention_time_min=1.0), file_ms1=42, file_ms2=45)
         self.assertEqual(result.code, "INFERENCE_WRONG_LEVEL")
-        self.assertIn("msLevel=2", " ".join(result.suggestions))
+        self.assertIn("readMsLevel=2", " ".join(result.suggestions))
         self.assertIsNone(result.spectrum_type)
 
     def test_esi_ms1_without_ms2_is_unsupported(self):
