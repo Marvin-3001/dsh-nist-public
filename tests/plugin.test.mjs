@@ -85,6 +85,10 @@ function makeContext(overrides = {}) {
       spawn: () => ({ pid: 1, stdin: null, stdout: null, stderr: null, done: Promise.resolve({ exitCode: 0 }), terminate() {}, waitForExit: async () => {} }),
     },
     effect: (fn) => { fn()(() => { disposed = true }) },
+    inject: (_deps, callback) => callback({
+      effect: (factory) => factory(),
+      skills: { register: () => () => {} },
+    }),
     ...overrides,
   }
   return { ctx, registered, diagnostics, isDisposed: () => disposed }
