@@ -27,7 +27,8 @@ description: Search a spectrum against the local NIST library with this plugin's
 GC-EI：用 `mzMin` 切掉载气/空气本底；峰顶被 m/z 44 / 43 / 32 主导时，分数再高也只能作低置信。
 
 **T2 环境**：解释器 = 本插件自带 venv（`<插件目录>/.venv/Scripts/python.exe`）。
-找插件目录：`cordis_inspect_query(host, Config, listConfigs, {"name": "dsh-nist"})` → 取目录里那条 `id` → 再查 `{entry: id}` → `packageDir`。
+找插件目录：`cordis_inspect_query(host, Config, listConfigs, {"name": "dsh-nist"})` → 取 `entries[].id` → **仍用 `listConfigs`**，传 `{"entry": "<id>"}` → `packageDir`。
+第一次只返回 `id/status`，不带 `packageDir`；`status: absent` 也要查第二次；**Config provider 没有 `getConfig`**。拿不到就停下来问用户，别用 checkout 路径代替。
 可用库：numpy、pymzml——**没有 matplotlib**。
 
 **产物**：`queries/<run>.msp`、`hits/<run>.hits.csv`（列序固定：rank, match, reverse_match, probability, name, cas, formula, mw, library, library_id, retention_index）、`reports/<run>.report.md`、`logs/<run>.snapshot.json`。
