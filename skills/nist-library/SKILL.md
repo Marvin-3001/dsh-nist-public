@@ -26,6 +26,11 @@ description: Search a spectrum against the local NIST library with this plugin's
 输入是 mzML（必须给 `retentionTimeMin`）或两列 `mz,intensity` CSV；若 mzML 旁有 `<stem>.method.json`，传 `methodJson`，让报告带上方法快照。
 GC-EI：用 `mzMin` 切掉载气/空气本底；峰顶被 m/z 44 / 43 / 32 主导时，分数再高也只能作低置信。
 
+**批量**：NIST 工作目录单例、插件把搜索串行；>10 条可按 `part` 拆给子代理。
+`nist_check` 只由主代理做一次，子代理复用、不要重复；预检必须在任何搜索开始前完成，搜索进行中的预检不算干净结果。
+每个子代理只回命中：在 `hits` 列前加 `cluster/rt_rep/rep_sample`，只取 top-3，不做最终分级；主代理合并后与 `hits/*.hits.csv` 对账（行数、runId、无重复、抽查 top-1），并按统一口径分级。
+分片只隔离上下文，不会加速 NIST。
+
 **输出分级**：摘要/结论只引用"高、中"；"低"只写方向（"可能是……"）；"不可采纳"不得作为结论/摘要的成分，只能写"未鉴定"；解释性提及必须同句标注"不可采纳"。
 **判定口径**：本插件不判定；由你按批次定口径，但必须原样写进报告并在同批内一致；跨批比较前先对齐口径。口径至少覆盖"高/中/低/不可采纳"的 match/prob 阈值。
 
