@@ -26,6 +26,9 @@ description: Search a spectrum against the local NIST library with this plugin's
 输入是 mzML（必须给 `retentionTimeMin`）或两列 `mz,intensity` CSV；若 mzML 旁有 `<stem>.method.json`，传 `methodJson`，让报告带上方法快照。
 GC-EI：用 `mzMin` 切掉载气/空气本底；峰顶被 m/z 44 / 43 / 32 主导时，分数再高也只能作低置信。
 
+**输出分级**：摘要/结论只引用"高、中"；"低"只写方向（"可能是……"）；"不可采纳"不得作为结论/摘要的成分，只能写"未鉴定"；解释性提及必须同句标注"不可采纳"。
+**判定口径**：本插件不判定；由你按批次定口径，但必须原样写进报告并在同批内一致；跨批比较前先对齐口径。口径至少覆盖"高/中/低/不可采纳"的 match/prob 阈值。
+
 **T2 环境**：解释器 = 本插件自带 venv（`<插件目录>/.venv/Scripts/python.exe`）。
 找插件目录：`cordis_inspect_query(host, Config, listConfigs, {"name": "dsh-nist"})` → 取 `entries[].id` → **仍用 `listConfigs`**，传 `{"entry": "<id>"}` → `packageDir`。
 第一次只返回 `id/status`，不带 `packageDir`；`status: absent` 也要查第二次；**Config provider 没有 `getConfig`**。拿不到就停下来问用户，别用 checkout 路径代替。
@@ -33,4 +36,4 @@ GC-EI：用 `mzMin` 切掉载气/空气本底；峰顶被 m/z 44 / 43 / 32 主�
 
 **产物**：`queries/<run>.msp`、`hits/<run>.hits.csv`（列序固定：rank, match, reverse_match, probability, name, cas, formula, mw, library, library_id, retention_index）、`reports/<run>.report.md`、`logs/<run>.snapshot.json`。
 
-**不做**：判断"这条命中算不算数"；不做保留时间校正；不产生候选结构。
+**不做**：替你做判定；不做保留时间校正；不产生候选结构。
