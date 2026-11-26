@@ -206,6 +206,25 @@ class SyntheticEdgeCaseTests(unittest.TestCase):
         self.assertEqual(hit.formula, "C6H4Cl2")
         self.assertEqual(hit.library, "replib")
 
+    def test_nist_font_glyphs_in_hit_names_are_mapped(self):
+        # Real SRCRESLT bytes: a8a2/a8a4 are alpha/beta in NIST's legacy font.
+        # Latin-1 turns them into "¨¢"/"¨¤"; the parser maps the glyphs, not the
+        # chemistry, and keeps the raw body as the audit trail.
+        result = parse_result.parse_result(
+            "Hit 1  : <<Ergosta-5,22-dien-3-ol, acetate, (3\xa8\xa2,22E)>>;"
+            "<<C30H48O2>>; MF: 508; RMF: 603; Prob: 4.55; CAS:2458-53-9; "
+            "Mw: 508; Lib: <<mainlib>>; Id: 1; RI: 1.\n"
+            "Hit 2  : <<Androsta-1,4-dien-3-one, (6\xa8\xa2,17\xa8\xa4)-...>>;"
+            "<<C19H24O2>>; MF: 1; RMF: 2; Prob: 3.0; CAS:1-1-1; Mw: 4; "
+            "Lib: <<mainlib>>; Id: 2; RI: 2.\n"
+        )
+        self.assertEqual(result.hit_count, 2)
+        self.assertIn("(3α,22E)", result.hits[0].name)
+        self.assertNotIn("\xa8", result.hits[0].name)
+        self.assertIn("(6α,17β)", result.hits[1].name)
+        self.assertNotIn("\xa8", result.hits[1].name)
+        self.assertIn("3\xa8\xa2", result.hits[0].raw)
+
 
 if __name__ == "__main__":
     unittest.main()

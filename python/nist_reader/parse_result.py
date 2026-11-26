@@ -44,6 +44,24 @@ _FIELD_RE = re.compile(r"([A-Za-z][A-Za-z0-9_/# ]*?)\s*:\s*([^;]*?)\s*(?:;|$)")
 #: ``<<value>>`` — NIST wraps compound names and library names this way.
 _ANGLE_RE = re.compile(r"<<\s*(.*?)\s*>>")
 
+#: NIST writes some Greek letters in a legacy two-byte font code (for example
+#: ``0xA8 0xA2`` for alpha, ``0xA8 0xA4`` for beta). The result file is read as
+#: latin-1, so those bytes arrive as U+00A8 U+00A2/U+00A4; map only the pairs we
+#: have seen, and leave any unknown pair untouched rather than guessing.
+_NIST_GLYPHS = {
+    "\xa8\xa2": "α",
+    "\xa8\xa4": "β",
+}
+
+
+def _decode_nist_glyphs(name: str) -> str:
+    """Map the known NIST font glyphs in a hit name; leave everything else alone."""
+
+    for raw, glyph in _NIST_GLYPHS.items():
+        name = name.replace(raw, glyph)
+    return name
+
+
 #: Which parsed key carries which meaning. Everything not listed still lands in
 #: ``fields`` so an unknown key is visible rather than lost.
 _NUMERIC_KEYS = {"mf", "rmf", "prob", "mw", "id", "ri"}
@@ -150,7 +168,7 @@ def _parse_hit(rank: int, body: str) -> Hit:
         fields[clean_key] = _to_number(text) if clean_key in _NUMERIC_KEYS else text
 
     if angles:
-        hit.name = angles[0]
+        hit.name = _decode_nist_glyphs(angles[0])
     if len(angles) >= 2:
         hit.formula = angles[1]
 
