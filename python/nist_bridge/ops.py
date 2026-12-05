@@ -204,10 +204,10 @@ def _load_method_snapshot(value: str) -> dict[str, Any]:
     """Read the ``method.json`` an upstream converter wrote and fingerprint it.
 
     mzML carries no LC method: the gradient / column / autosampler record lives in the
-    vendor ``.d`` and, next to a converted file, in ``<stem>.method.json`` (dsh-ms writes
-    it). A NIST report that cites the method therefore has to point at **that file** and
-    at its digest — otherwise "which method did this spectrum come from" is unanswerable
-    from the archive.
+    vendor ``.d`` and, next to a converted file, in ``<stem>.method.json`` (written by the
+    upstream converter). A NIST report that cites the method therefore has to point at
+    **that file** and at its digest — otherwise "which method did this spectrum come from"
+    is unanswerable from the archive.
 
     The snapshot is read, not trusted: a missing file, an unreadable one, or one without a
     ``method`` object is refused by name rather than silently attached as ``{}``.
@@ -227,7 +227,7 @@ def _load_method_snapshot(value: str) -> dict[str, Any]:
     if not isinstance(method, dict):
         raise OpError(
             "METHOD_SNAPSHOT_UNREADABLE",
-            f"methodJson '{path}' has no 'method' object; it is not a dsh-ms method snapshot",
+            f"methodJson '{path}' has no 'method' object; it is not a method snapshot written by a converter",
         )
 
     provenance = method.get("provenance")
